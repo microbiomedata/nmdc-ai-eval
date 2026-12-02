@@ -21,6 +21,10 @@ Usage:
     # Sweep all available models across both backends
     python run_pipeline_eval.py --sweep
 
+    # Score against curated portal submissions instead of ground_truth.yaml and MongoDB
+    python run_pipeline_eval.py --backend llm --model gpt-4o \
+        --curated-dir ../curated-submissions/cases --results-dir ../curated-submissions/results/field-guidance
+
 Output: pipeline-results/{model}_{timestamp}.yaml per model, with
         elapsed_seconds, input_tokens, output_tokens, est_cost_usd.
 
@@ -31,9 +35,11 @@ prediction is Task 2 (Metadata Completion), a separate evaluation.
 """
 
 import argparse
+import functools
 import json
 import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +49,7 @@ from pymongo import MongoClient
 from nmdc_ai_eval.llm_adapter import LLMLibraryAdapter
 from nmdc_ai_eval.pricing import estimate_cost
 from nmdc_ai_eval.scoring import score_sets
+from nmdc_ai_eval.submission_curation import field_guidance_inputs, load_cases
 
 HERE = Path(__file__).parent
 GROUND_TRUTH = HERE / "ground_truth.yaml"
@@ -56,6 +63,12 @@ def load_ground_truth() -> list[dict[str, Any]]:
     with open(GROUND_TRUTH) as f:
         data = yaml.safe_load(f)
         return list(data["submissions"])  # type: ignore[index]
+
+
+def find_in_mongo(collection: Any, submission_id: str) -> dict[str, Any] | None:
+    """Look a submission up by its portal ID in the nmdc_submissions collection."""
+    document: dict[str, Any] | None = collection.find_one({"id": submission_id})
+    return document
 
 
 # ---------------------------------------------------------------------------
@@ -304,7 +317,7 @@ def run_one_model(
     provider: str | None,
     model: str | None,
     ground_truth: list[dict[str, Any]],
-    collection: Any,
+    find_document: Callable[[str], dict[str, Any] | None],
     exclude_from_precision: set[str],
     enrichment: bool = True,
     verify: bool = False,
@@ -335,9 +348,9 @@ def run_one_model(
     results: list[dict[str, Any]] = []
     for entry in ground_truth:
         submission_id = entry["submission_id"]
-        doc = collection.find_one({"id": submission_id})
+        doc = find_document(submission_id)
         if doc is None:
-            print(f"SKIP: {submission_id} not in MongoDB")
+            print(f"SKIP: {submission_id} not found")
             results.append(
                 {
                     "submission_id": submission_id,
@@ -347,7 +360,7 @@ def run_one_model(
                     "provider": provider or "llm",
                     "enrichment": enrichment,
                     "status": "skipped",
-                    "reason": "submission not found in MongoDB",
+                    "reason": "submission document not found",
                 }
             )
             continue
@@ -595,12 +608,34 @@ def main() -> None:
         default="mongodb://localhost:27017/nmdc_data_dev",
         help="MongoDB URI for data-dev submissions",
     )
+    parser.add_argument(
+        "--curated-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Score against curated submission cases (datasets/curated-submissions/cases) "
+            "instead of ground_truth.yaml and MongoDB. Needs --results-dir."
+        ),
+    )
+    parser.add_argument(
+        "--results-dir",
+        type=Path,
+        default=RESULTS_DIR,
+        help="Where result YAMLs are written (default: pipeline-results/ beside this script)",
+    )
     args = parser.parse_args()
 
-    ground_truth = load_ground_truth()
-    mongo_client = MongoClient(args.mongo_uri)
-    db = mongo_client.get_default_database()
-    collection = db["nmdc_submissions"]
+    find_document: Callable[[str], dict[str, Any] | None]
+    if args.curated_dir:
+        if args.results_dir == RESULTS_DIR:
+            # pipeline-results/ is committed; results on curated submissions must not land in it.
+            parser.error("--curated-dir needs --results-dir")
+        ground_truth, documents = field_guidance_inputs(load_cases(args.curated_dir))
+        find_document = documents.get
+    else:
+        ground_truth = load_ground_truth()
+        collection = MongoClient(args.mongo_uri).get_default_database()["nmdc_submissions"]
+        find_document = functools.partial(find_in_mongo, collection)
 
     enrichment = not args.no_enrichment
     exclude = set() if args.strict else ENV_TRIAD
@@ -631,7 +666,7 @@ def main() -> None:
     else:
         configs = [("pipeline", args.provider, args.model or "")]
 
-    RESULTS_DIR.mkdir(exist_ok=True)
+    args.results_dir.mkdir(parents=True, exist_ok=True)
     timestamp = time.strftime("%Y%m%d-%H%M%S")
 
     all_runs: list[dict[str, Any]] = []
@@ -641,7 +676,7 @@ def main() -> None:
             provider=provider,
             model=model or None,
             ground_truth=ground_truth,
-            collection=collection,
+            find_document=find_document,
             exclude_from_precision=exclude,
             enrichment=enrichment,
             verify=args.verify,
@@ -653,7 +688,7 @@ def main() -> None:
         backend_slug = f"{provider}" if provider else "llm"
         enrich_slug = "enriched" if enrichment else "no-enrichment"
         verify_slug = "_verified" if args.verify else ""
-        result_path = RESULTS_DIR / f"{model_slug}_{backend_slug}_{enrich_slug}{verify_slug}_{timestamp}.yaml"
+        result_path = args.results_dir / f"{model_slug}_{backend_slug}_{enrich_slug}{verify_slug}_{timestamp}.yaml"
         per_model_data: dict[str, Any] = {
             "eval_name": "field-guidance-pipeline",
             "scoring": "strict" if args.strict else "env-triad-excluded",

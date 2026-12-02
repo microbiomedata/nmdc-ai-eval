@@ -28,9 +28,13 @@ Or via just::
     just generate-env-triad          # full suite, prod API
     just generate-env-triad dev      # full suite, dev API (api-dev.microbiomedata.org)
     just pilot-env-triad 50 "gpt-4o-mini,cborg/claude-sonnet-4-6" dev
+
+With ``--curated-dir`` the cases come from curated portal submissions
+(``datasets/curated-submissions``) instead of the NMDC API.
 """
 
 import argparse
+import itertools
 import json
 from pathlib import Path
 from typing import Any
@@ -39,6 +43,8 @@ import yaml
 from nmdc_client import StudySearch
 from nmdc_client.config import get_api_base_url
 from nmdc_metadata_suggestor_ai_tool.schema_context import SchemaContextBuilder, format_slot
+
+from nmdc_ai_eval.submission_curation import load_cases
 
 HERE = Path(__file__).parent
 MODELS_YAML = HERE.parent / "models.yaml"
@@ -178,8 +184,41 @@ def make_ideal(biosample: dict) -> str | None:
     values: dict[str, str | None] = {slot: _term_to_label_curie(biosample.get(slot)) for slot in ENV_TRIAD_SLOTS}
     if any(v is None for v in values.values()):
         return None
+    return ideal_json(values)
+
+
+def ideal_json(values: dict[str, Any]) -> str:
+    """The ideal answer for one sample, in the output schema the prompt asks for."""
     fields = [{"field_name": slot, "reason": "", "value": values[slot]} for slot in ENV_TRIAD_SLOTS]
     return json.dumps({"metadata_fields": fields})
+
+
+def curated_cases(curated_dir: Path) -> tuple[list[dict[str, Any]], list[tuple[str, int, int]]]:
+    """Build one case per sample of each curated submission, and count kept and skipped.
+
+    Curated sample rows already have their env triad removed; the removed values are the
+    ideal. A sample whose submitter left any of the three blank is skipped, as a biosample is.
+
+    Cases are dealt out one per submission tab in turn. Samples of one submission mostly share
+    a triad, so this is what makes a ``--max-cases`` run cover every submission and not just
+    the first one's samples.
+    """
+    per_tab: list[list[dict[str, Any]]] = []
+    counts: list[tuple[str, int, int]] = []  # (id, kept, skipped)
+    for curated in load_cases(curated_dir):
+        kept = [
+            {
+                "input": format_prompt(sample, curated.study_form),
+                "ideal": ideal_json(triad),
+                "tags": ["value_prediction", curated.submission_id],
+            }
+            for sample in curated.samples
+            if (triad := curated.triad(sample["id"])) is not None
+        ]
+        per_tab.append(kept)
+        counts.append((curated.case_id, len(kept), len(curated.samples) - len(kept)))
+    dealt = itertools.zip_longest(*per_tab)
+    return [case for round_ in dealt for case in round_ if case is not None], counts
 
 
 def main() -> None:
@@ -226,36 +265,48 @@ def main() -> None:
             "(api-dev.microbiomedata.org) when the prod API is unavailable."
         ),
     )
+    parser.add_argument(
+        "--curated-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Read curated submission cases (datasets/curated-submissions/cases) instead of "
+            "fetching studies from the NMDC API."
+        ),
+    )
     args = parser.parse_args()
 
-    study_ids: list[str] = args.study_id if args.study_id else load_study_ids(args.studies_yaml)
     models = [m.strip() for m in args.models.split(",")] if args.models else load_models()
-
-    if args.env != "prod":
-        print(f"Note: using NMDC {args.env} API (api-{args.env}.microbiomedata.org)")
 
     cases: list[dict[str, Any]] = []
     per_study_counts: list[tuple[str, int, int]] = []  # (id, kept, skipped)
 
-    for study_id in study_ids:
-        data = get_study_with_biosamples(study_id, env=args.env)
-        study = data["study"]
-        kept = 0
-        skipped = 0
-        for biosample in data["biosamples"]:
-            ideal = make_ideal(biosample)
-            if ideal is None:
-                skipped += 1
-                continue
-            cases.append(
-                {
-                    "input": format_prompt(biosample, study),
-                    "ideal": ideal,
-                    "tags": ["value_prediction", study_id],
-                }
-            )
-            kept += 1
-        per_study_counts.append((study_id, kept, skipped))
+    if args.curated_dir:
+        cases, per_study_counts = curated_cases(args.curated_dir)
+    else:
+        study_ids: list[str] = args.study_id if args.study_id else load_study_ids(args.studies_yaml)
+        if args.env != "prod":
+            print(f"Note: using NMDC {args.env} API (api-{args.env}.microbiomedata.org)")
+
+        for study_id in study_ids:
+            data = get_study_with_biosamples(study_id, env=args.env)
+            study = data["study"]
+            kept = 0
+            skipped = 0
+            for biosample in data["biosamples"]:
+                ideal = make_ideal(biosample)
+                if ideal is None:
+                    skipped += 1
+                    continue
+                cases.append(
+                    {
+                        "input": format_prompt(biosample, study),
+                        "ideal": ideal,
+                        "tags": ["value_prediction", study_id],
+                    }
+                )
+                kept += 1
+            per_study_counts.append((study_id, kept, skipped))
 
     if args.max_cases is not None and len(cases) > args.max_cases:
         cases = cases[: args.max_cases]
@@ -283,6 +334,7 @@ def main() -> None:
         "cases": cases,
     }
 
+    args.output.parent.mkdir(parents=True, exist_ok=True)
     with open(args.output, "w") as f:
         yaml.dump(suite, f, default_flow_style=False, sort_keys=False, width=120, allow_unicode=True)
 

@@ -143,6 +143,26 @@ curated := "datasets/curated-submissions"
 curate-submissions *args="":
     uv run python {{ curated }}/curate.py {{ args }}
 
+# Field guidance on curated submissions. Example: just eval-curated-field-guidance --backend llm --model gpt-4o
+eval-curated-field-guidance *args="":
+    uv run python datasets/field-guidance/run_pipeline_eval.py --curated-dir {{ curated }}/cases --results-dir {{ curated }}/results/field-guidance {{ args }}
+
+# env_broad_scale suite on curated submissions: generate + run + ontology score
+eval-curated-ebs:
+    uv run python datasets/ebs-prediction/generate_suite.py --curated-dir {{ curated }}/cases --min-pool 1 --output-dir {{ curated }}/suites
+    just run {{ curated }}/suites/ebs-suite.yaml
+    uv run python -m nmdc_ai_eval.envo_scorer {{ curated }}/suites/ebs-suite-output/results.tsv
+
+# sampleData suite on curated submissions: generate + run
+eval-curated-sampledata:
+    uv run python datasets/submission-metadata-prediction/generate_suite.py --curated-dir {{ curated }}/cases --min-pool 1 --output-dir {{ curated }}/suites
+    just run {{ curated }}/suites/sampledata-suite.yaml
+
+# Env triad suite on curated submissions: generate + run. Example: just eval-curated-env-triad --max-cases 20 --models gpt-4o-mini
+eval-curated-env-triad *args="":
+    uv run python datasets/env-triad-prediction/generate_suite.py --curated-dir {{ curated }}/cases --output {{ curated }}/suites/env-triad-suite.yaml {{ args }}
+    just run {{ curated }}/suites/env-triad-suite.yaml
+
 # --- Cleanup ---
 
 clean-cache:
@@ -172,6 +192,10 @@ clean-env-triad-outputs:
 clean-supplement-triad-outputs:
     rm -rf datasets/supplement-triad/pipeline-results/
 
-clean-outputs: clean-sampledata-outputs clean-ebs-outputs clean-field-guidance-outputs clean-env-triad-outputs clean-supplement-triad-outputs
+# Removes suites and results only. The fetched snapshots (raw/) and curated cases (cases/) stay.
+clean-curated-outputs:
+    rm -rf {{ curated }}/suites/ {{ curated }}/results/
+
+clean-outputs: clean-sampledata-outputs clean-ebs-outputs clean-field-guidance-outputs clean-env-triad-outputs clean-supplement-triad-outputs clean-curated-outputs
 
 clean-all: clean-cache clean-suites clean-outputs
