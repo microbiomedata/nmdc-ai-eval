@@ -135,6 +135,14 @@ pilot-env-triad max_cases="3" model="gpt-4o-mini" env="prod": clean-env-triad-ou
     uv run python datasets/env-triad-prediction/generate_suite.py --max-cases {{ max_cases }} --models {{ model }} --env {{ env }}
     just run-env-triad
 
+# --- Curated submissions (portal submissions with their answers withheld; see datasets/curated-submissions) ---
+
+curated := "datasets/curated-submissions"
+
+# Fetch the submissions in submission-ids.txt and split each into model input and answer key (needs NMDC_DATA_PORTAL_REFRESH_TOKEN)
+curate-submissions *args="":
+    uv run python {{ curated }}/curate.py {{ args }}
+
 # --- Cleanup ---
 
 clean-cache:
