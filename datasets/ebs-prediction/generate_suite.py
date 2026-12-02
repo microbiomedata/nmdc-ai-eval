@@ -8,6 +8,7 @@ Usage:
     python generate_suite.py                              # defaults: 10 per category, min pool 10
     python generate_suite.py --per-category 10            # 10 per category
     python generate_suite.py --min-pool 5                 # include categories with >=5 unique rows
+    python generate_suite.py --curated-dir ../curated-submissions/cases --output-dir ../curated-submissions/suites
 """
 
 import argparse
@@ -18,6 +19,8 @@ from collections import defaultdict
 from pathlib import Path
 
 import yaml
+
+from nmdc_ai_eval.submission_curation import flat_rows, load_cases
 
 HERE = Path(__file__).parent
 DEFAULT_TSV = HERE.parent / "submission-metadata-prediction" / "eval_input_target_pairs.tsv"
@@ -217,6 +220,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tsv", type=Path, default=DEFAULT_TSV, help="Input TSV path")
     parser.add_argument(
+        "--curated-dir",
+        type=Path,
+        default=None,
+        help="Read curated submission cases (datasets/curated-submissions/cases) instead of --tsv",
+    )
+    parser.add_argument(
         "--per-category",
         type=int,
         default=10,
@@ -236,12 +245,15 @@ def main():
     )
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
     args = parser.parse_args()
+    if args.curated_dir and not args.output_dir:
+        # The default output is the committed suite; curated submission text must not land in it.
+        parser.error("--curated-dir needs --output-dir")
 
     out_dir = args.output_dir or HERE
     out_dir.mkdir(parents=True, exist_ok=True)
 
     models = load_models()
-    rows = load_rows(args.tsv)
+    rows = flat_rows(load_cases(args.curated_dir)) if args.curated_dir else load_rows(args.tsv)
     sampled = sample_by_category(rows, args.per_category, min_pool=args.min_pool, seed=args.seed)
     cases = make_cases(sampled)
 

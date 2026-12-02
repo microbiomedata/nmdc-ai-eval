@@ -211,6 +211,17 @@ just pilot-env-triad 3 "pnnl/gpt-4.1-project"
 
 Suite runs automatically include the PNNL aliases when the `pnnl` llm key is configured. `AI_INCUBATOR_KEY` and `AI_INCUBATOR_BASE_URL` remain necessary for `just verify-auth` and the pipeline-backend path; `AI_INCUBATOR_BASE_URL` also tells the suite aliases which endpoint to use.
 
+## NMDC submission portal
+
+`just curate-submissions` reads submissions from the portal API as you. It needs your refresh token:
+
+```bash
+NMDC_DATA_PORTAL_REFRESH_TOKEN=...
+NMDC_DATA_PORTAL_URL=        # empty for production; https://data-dev.microbiomedata.org for dev
+```
+
+Sign in to the portal and copy the refresh token from your profile page. Use the token from the same portal `NMDC_DATA_PORTAL_URL` points at. The token reaches only the submissions your account can open, so a `403` on one ID means you need to be added to that submission (or be a portal admin), and a `404` usually means the ID lives on the other portal. See [datasets/curated-submissions](../datasets/curated-submissions/README.md).
+
 ## Troubleshooting
 
 - **`FAIL` with a truncated error** — the script truncates to 200 chars. For full tracebacks, run the script directly: `uv run python scripts/verify_auth.py` and re-raise as needed.

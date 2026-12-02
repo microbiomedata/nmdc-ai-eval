@@ -7,6 +7,8 @@ from nmdc_ai_eval.suite import Suite
 
 DATASETS_DIR = Path(__file__).parent.parent / "datasets"
 TSV_PATH = DATASETS_DIR / "submission-metadata-prediction" / "eval_input_target_pairs.tsv"
+# Suites generated here come from curated portal submissions, not from the TSV.
+CURATED_DIR = DATASETS_DIR / "curated-submissions"
 
 
 def _load_tsv_values(column: str) -> set[str]:
@@ -20,7 +22,7 @@ def _load_tsv_values(column: str) -> set[str]:
 
 
 def _find_suites(pattern: str = "*-suite*.yaml") -> list[Path]:
-    return sorted(DATASETS_DIR.rglob(pattern))
+    return sorted(path for path in DATASETS_DIR.rglob(pattern) if CURATED_DIR not in path.parents)
 
 
 def test_sampledata_suite_ideals_match_tsv() -> None:
