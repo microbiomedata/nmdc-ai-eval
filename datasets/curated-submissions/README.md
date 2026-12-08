@@ -37,9 +37,9 @@ One case covers one environmental tab (`soil_data`, `water_data`, ...) of one sa
 | Removed from every sample row | Why | Scored |
 |---|---|---|
 | `env_broad_scale`, `env_local_scale`, `env_medium` | The values the suggestor is asked for. | yes |
-| `ecosystem`, `ecosystem_category`, `ecosystem_type`, `ecosystem_subtype`, `specific_ecosystem` | The GOLD ecosystem path restates the env triad in another vocabulary. A model that sees it is not being asked much. | no |
+| `ecosystem`, `ecosystem_category`, `ecosystem_type`, `ecosystem_subtype`, `specific_ecosystem` | Hints for the env triad specifically. The GOLD ecosystem path describes the same environment in GOLD's vocabulary, so a model that sees it has little of the triad left to work out. | no |
 
-Every other sample slot stays visible, including ones that hint at the answer (`soil_type`, `cur_vegetation`, `host_body_product`). They are separate questions on the form, and a submitter who asks for triad suggestions may already have answered them. To withhold more, add to `LEAKY_SLOTS` in [`submission_curation.py`](../../src/nmdc_ai_eval/submission_curation.py).
+Every other sample slot stays visible, including weaker hints for the triad (`soil_type`, `cur_vegetation`, `host_body_product`). They are separate questions on the form, and a submitter who asks for triad suggestions may already have answered them. To withhold more, add to `ENV_TRIAD_HINT_SLOTS` in [`submission_curation.py`](../../src/nmdc_ai_eval/submission_curation.py).
 
 Two things are cleaned on the way. A term picked from a nested dropdown is stored with leading underscores (`__temperate woodland biome [ENVO:01000221]`); they are dropped. A blank cell is not an answer, so it is left out of `withheld`.
 

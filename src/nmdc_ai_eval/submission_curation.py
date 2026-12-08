@@ -37,9 +37,10 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter
 # reference its predictions are compared with.
 TARGET_SLOTS: tuple[str, ...] = ENV_TRIAD_SLOTS
 
-# The GOLD ecosystem path restates the env triad in another vocabulary, so a model that can see
-# it is not being asked much. Removed along with the targets, and never scored.
-LEAKY_SLOTS: tuple[str, ...] = (
+# Hints for the env triad specifically. The GOLD ecosystem path describes the same environment in
+# GOLD's vocabulary, so a model that can see it has little of the triad left to work out. Removed
+# along with the triad, and never scored.
+ENV_TRIAD_HINT_SLOTS: tuple[str, ...] = (
     "ecosystem",
     "ecosystem_category",
     "ecosystem_type",
@@ -47,7 +48,7 @@ LEAKY_SLOTS: tuple[str, ...] = (
     "specific_ecosystem",
 )
 
-WITHHELD_SLOTS = TARGET_SLOTS + LEAKY_SLOTS
+WITHHELD_SLOTS = TARGET_SLOTS + ENV_TRIAD_HINT_SLOTS
 
 # The study fields the suggestor's ``get_submission_fields`` reads. A case carries these and no
 # others, which is what keeps the PI, the contributors and the shipping address out of it.
