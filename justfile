@@ -143,7 +143,7 @@ curated := "datasets/curated-submissions"
 curate-submissions *args="":
     uv run python {{ curated }}/curate.py {{ args }}
 
-# Field guidance on curated submissions. Example: just eval-curated-field-guidance --backend llm --model gpt-4o
+# Field guidance on curated submissions. Example: just eval-curated-field-guidance --provider gcp
 eval-curated-field-guidance *args="":
     uv run python datasets/field-guidance/run_pipeline_eval.py --curated-dir {{ curated }}/cases --results-dir {{ curated }}/results/field-guidance {{ args }}
 

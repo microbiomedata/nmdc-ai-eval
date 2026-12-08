@@ -59,12 +59,12 @@ Each eval that takes a submission or a sample as input reads the cases through `
 
 | Eval | Command | Model sees | Scored against |
 |---|---|---|---|
-| Field guidance | `just eval-curated-field-guidance --backend llm --model gpt-4o` | the study, DOIs, protocols and package in `submission` and `sample_set` | `filled_slots` |
+| Field guidance | `just eval-curated-field-guidance --provider gcp` | the study, DOIs, protocols and package in `submission` and `sample_set` | `filled_slots` |
 | Env triad suite | `just eval-curated-env-triad --max-cases 20 --models gpt-4o-mini` | study form and one row of `samples` | that row's withheld triad |
 | `env_broad_scale` suite | `just eval-curated-ebs` | study text, and the sample's local scale, medium, location and depth | withheld `env_broad_scale` |
 | sampleData suite | `just eval-curated-sampledata` | study name and description | the tab |
 
-The field guidance command takes the same flags as `run_pipeline_eval.py` (`--provider gcp`, `--sweep`, `--no-enrichment`, `--verify`). The env triad suite makes one model call per sample per model, so start with `--max-cases`. A capped run takes one sample from each submission tab in turn, so it covers every submission.
+The field guidance command takes the same flags as `run_pipeline_eval.py` (`--provider`, `--model`, `--no-enrichment`). The env triad suite makes one model call per sample per model, so start with `--max-cases`. A capped run takes one sample from each submission tab in turn, so it covers every submission.
 
 Not covered: the supplement eval is written around one NMDC study and its supplement table, and the trace report reads Langfuse, not submissions.
 
