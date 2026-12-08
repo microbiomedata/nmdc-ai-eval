@@ -4,9 +4,10 @@ A submission its submitter has already filled out carries its own answers. Curat
 deciding what a model is shown and what is kept back to score against. One case covers one
 environmental tab of one sample set, which is the unit the portal calls the suggestor with:
 
-* ``submission_object``: the study context, in the shape the suggestor reads and holding only
-  the fields it reads. Names, emails, ORCID iDs and addresses are left behind.
-* ``samples``: the tab's rows with the withheld slots removed.
+* ``submission`` and ``sample_set``: the two objects a suggestor pipeline takes, in the portal's
+  own shape. Between them they hold the study text, DOIs and study IDs, the protocols, the tab's
+  package, and the tab's rows with the withheld slots removed. That is everything the suggestor
+  reads and nothing else: names, emails, ORCID iDs and addresses are left behind.
 * ``withheld``: what was removed from each row. The env triad in it is the reference for value
   suggestions, not an answer key: the submitter chose one level of detail, and a broader or a
   more specific term for the same environment is not necessarily wrong.
@@ -31,7 +32,9 @@ from typing import Any
 from nmdc_metadata_suggestor_ai_tool.constants import ENV_TRIAD_SLOTS, INTERFACE_CLASS_SUFFIX
 from nmdc_metadata_suggestor_ai_tool.schema_context import SchemaContextBuilder
 from nmdc_metadata_suggestor_ai_tool.utils.submission_parser import MixsExtensions
-from pydantic import BaseModel, ConfigDict, TypeAdapter
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
+
+from nmdc_ai_eval.suggestor_inputs import MULTI_OMICS_FORM_FIELDS, STUDY_FORM_FIELDS, SuggestorInput
 
 # What a model is asked to predict. Removed from every sample row; the values removed are the
 # reference its predictions are compared with.
@@ -49,20 +52,6 @@ ENV_TRIAD_HINT_SLOTS: tuple[str, ...] = (
 )
 
 WITHHELD_SLOTS = TARGET_SLOTS + ENV_TRIAD_HINT_SLOTS
-
-# The study fields the suggestor's ``get_submission_fields`` reads. A case carries these and no
-# others, which is what keeps the PI, the contributors and the shipping address out of it.
-STUDY_FORM_FIELDS = ("studyName", "description", "notes", "dataDois", "publicationDois", "GOLDStudyId")
-MULTI_OMICS_FORM_FIELDS = (
-    "JGIStudyId",
-    "awardDois",
-    "mpProtocols",
-    "mbProtocols",
-    "mbGcProtocols",
-    "lipProtocols",
-    "nomProtocols",
-    "nomLcProtocols",
-)
 
 
 def sample_data_slot(interface: str) -> str:
@@ -87,8 +76,8 @@ class CuratedCase(BaseModel):
     interface: str
     source: str
     fetched_at: str
-    submission_object: dict[str, Any]
-    samples: list[dict[str, Any]]
+    submission: dict[str, Any]
+    sample_set: dict[str, Any]
     withheld: dict[str, dict[str, str]]
     filled_slots: dict[str, int]
 
@@ -99,8 +88,14 @@ class CuratedCase(BaseModel):
 
     @property
     def study_form(self) -> dict[str, Any]:
-        study_form: dict[str, Any] = self.submission_object["metadata_submission"]["studyForm"]
+        study_form: dict[str, Any] = self.submission["study_form"]
         return study_form
+
+    @property
+    def samples(self) -> list[dict[str, Any]]:
+        """The tab's rows as a model sees them, where the portal files them in a sample set."""
+        rows: list[dict[str, Any]] = self.sample_set["sample_data"]["data"][self.sample_data_slot]
+        return rows
 
     def triad(self, sample_id: str) -> dict[str, str] | None:
         """A sample's withheld env triad, or None when the submitter left any of it blank."""
@@ -145,17 +140,12 @@ def _withhold(row: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
     return visible, withheld
 
 
-def _study_context(study_form: dict[str, Any], multi_omics_form: dict[str, Any], interface: str) -> dict[str, Any]:
-    """The study as the suggestor reads a submission, scoped to one interface."""
-    return {
-        "metadata_submission": {
-            "studyForm": {field: study_form[field] for field in STUDY_FORM_FIELDS if field in study_form},
-            "multiOmicsForm": {
-                field: multi_omics_form[field] for field in MULTI_OMICS_FORM_FIELDS if field in multi_omics_form
-            },
-            "packageName": [MixsExtensions[interface].value],
-        }
-    }
+def _only(form: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
+    """A portal form cut down to the fields the suggestor reads.
+
+    This is what keeps the PI, the contributors and the shipping address out of a case.
+    """
+    return {field: form[field] for field in fields if field in form}
 
 
 def _count_filled(rows: list[dict[str, Any]], slots: frozenset[str]) -> dict[str, int]:
@@ -173,8 +163,9 @@ def curate(snapshot: dict[str, Any]) -> list[CuratedCase]:
             interface = ENVIRONMENT_TABS.get(slot)
             if interface is None or not rows:
                 continue
-            # A row's position is its id, as it is when the portal sends rows to the suggestor.
+            # A row's position is its id, which is the id the suggestor gives a row that has none.
             split_rows = {str(index): _withhold(row) for index, row in enumerate(rows)}
+            visible_rows = [{"id": sample_id, **visible} for sample_id, (visible, _) in split_rows.items()]
             cases.append(
                 CuratedCase(
                     submission_id=submission["id"],
@@ -183,10 +174,13 @@ def curate(snapshot: dict[str, Any]) -> list[CuratedCase]:
                     interface=interface,
                     source=snapshot["source"],
                     fetched_at=snapshot["fetched_at"],
-                    submission_object=_study_context(
-                        submission["study_form"], sample_set["multi_omics_form"], interface
-                    ),
-                    samples=[{"id": sample_id, **visible} for sample_id, (visible, _) in split_rows.items()],
+                    submission={"study_form": _only(submission["study_form"], STUDY_FORM_FIELDS)},
+                    # A sample set can hold several packages. The case is one tab, so it names one.
+                    sample_set={
+                        "multi_omics_form": _only(sample_set["multi_omics_form"], MULTI_OMICS_FORM_FIELDS),
+                        "sample_environment_form": {"packageName": [MixsExtensions[interface].value]},
+                        "sample_data": {"data": {slot: visible_rows}},
+                    },
                     withheld={sample_id: withheld for sample_id, (_, withheld) in split_rows.items()},
                     filled_slots=_count_filled(rows, suggestable_slots(interface)),
                 )
@@ -207,7 +201,13 @@ def load_cases(directory: Path) -> list[CuratedCase]:
     paths = sorted(directory.glob("*.json"))
     if not paths:
         raise FileNotFoundError(f"No curated cases in {directory}. Run `just curate-submissions` first.")
-    return [case for path in paths for case in _CASES.validate_json(path.read_bytes())]
+    try:
+        return [case for path in paths for case in _CASES.validate_json(path.read_bytes())]
+    except ValidationError as exc:
+        # Cases are rebuilt from raw/ on every run, so a file that no longer fits is a stale one.
+        raise ValueError(
+            f"The cases in {directory} do not match the current curation rules. Rerun `just curate-submissions`."
+        ) from exc
 
 
 # --- One view of a case per eval that reads them ---
@@ -259,15 +259,15 @@ def flat_rows(cases: Iterable[CuratedCase]) -> list[dict[str, str]]:
     return rows
 
 
-def field_guidance_inputs(cases: Iterable[CuratedCase]) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+def field_guidance_inputs(cases: Iterable[CuratedCase]) -> tuple[list[dict[str, Any]], dict[str, SuggestorInput]]:
     """Cases as the field guidance eval takes its input.
 
     Returns ground truth entries shaped like ``datasets/field-guidance/ground_truth.yaml``, and
-    the submission document for each, keyed by the entry's ``submission_id``. A case whose
+    what the suggestor is given for each, keyed by the entry's ``submission_id``. A case whose
     submitter filled no optional slot has nothing to score against and is left out.
     """
     entries: list[dict[str, Any]] = []
-    documents: dict[str, dict[str, Any]] = {}
+    inputs: dict[str, SuggestorInput] = {}
     for case in cases:
         if not case.filled_slots:
             continue
@@ -279,5 +279,5 @@ def field_guidance_inputs(cases: Iterable[CuratedCase]) -> tuple[list[dict[str, 
                 "expected_slots": [{"field_name": slot} for slot in case.filled_slots],
             }
         )
-        documents[case.case_id] = case.submission_object
-    return entries, documents
+        inputs[case.case_id] = SuggestorInput(case.submission, case.sample_set)
+    return entries, inputs

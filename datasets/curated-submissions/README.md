@@ -27,10 +27,18 @@ One case covers one environmental tab (`soil_data`, `water_data`, ...) of one sa
 
 | Field | Holds |
 |---|---|
-| `submission_object` | The study, in the shape the suggestor reads and with only the fields it reads: study name, description, notes, DOIs, protocols, GOLD and JGI study IDs, and the tab's package. |
-| `samples` | The tab's rows with the withheld slots removed. Each row's `id` is its position, as it is when the portal sends rows to the suggestor. |
+| `submission` | The portal's submission object, cut down to the `study_form` fields the suggestor reads: study name, description, notes, DOIs, and the GOLD and NCBI study IDs. |
+| `sample_set` | The portal's sample set object, cut down the same way: award DOIs, protocols and the JGI study ID (`multi_omics_form`), the tab's package (`sample_environment_form.packageName`), and the tab's rows with the withheld slots removed (`sample_data.data.<tab>`). Each row has an `id`, its position in the tab, which is the id the suggestor gives a row that has none. |
 | `withheld` | What was removed from each row, keyed by that `id`. |
 | `filled_slots` | Each optional slot the submitter gave a value for, with the number of samples that have one. |
+
+`submission` and `sample_set` are what the suggestor's pipelines have taken as arguments since 1.4.0, so a case goes to one as it is:
+
+```python
+run_recommendation_pipeline(submission_object=case.submission, sample_set_object=case.sample_set, llm_client=client)
+```
+
+One limit, as of suggestor 1.4.1: `get_env_triad_recommendation` looks a package's rows up under `<package name>_data`. That is the portal's own key for soil, water, air, sediment and wastewater sludge. For the other seven packages it is not (`plant-associated_data` against the portal's `plant_associated_data`), so the pipeline finds no rows in such a case and suggests nothing.
 
 ## What is withheld, and why
 
@@ -51,7 +59,7 @@ Each eval that takes a submission or a sample as input reads the cases through `
 
 | Eval | Command | Model sees | Scored against |
 |---|---|---|---|
-| Field guidance | `just eval-curated-field-guidance --backend llm --model gpt-4o` | `submission_object` | `filled_slots` |
+| Field guidance | `just eval-curated-field-guidance --backend llm --model gpt-4o` | the study, DOIs, protocols and package in `submission` and `sample_set` | `filled_slots` |
 | Env triad suite | `just eval-curated-env-triad --max-cases 20 --models gpt-4o-mini` | study form and one row of `samples` | that row's withheld triad |
 | `env_broad_scale` suite | `just eval-curated-ebs` | study text, and the sample's local scale, medium, location and depth | withheld `env_broad_scale` |
 | sampleData suite | `just eval-curated-sampledata` | study name and description | the tab |

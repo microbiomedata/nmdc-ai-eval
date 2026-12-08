@@ -22,6 +22,8 @@ from nmdc_metadata_suggestor_ai_tool.schema_context import SchemaContextBuilder
 from nmdc_metadata_suggestor_ai_tool.system_prompt import system_prompt as PRODUCTION_SYSTEM_PROMPT
 from pymongo import MongoClient
 
+from nmdc_ai_eval.suggestor_inputs import from_legacy_document
+
 HERE = Path(__file__).parent
 GROUND_TRUTH = HERE / "ground_truth.yaml"
 MODELS_YAML = HERE.parent / "models.yaml"
@@ -50,7 +52,8 @@ def format_prompt(doc: dict) -> str:
     minus DOI abstract retrieval and PDF downloads (which are network-dependent
     and can't be baked into a static suite YAML).
     """
-    parsed = get_submission_fields(submission_object=doc)
+    submission, sample_set = from_legacy_document(doc)
+    parsed = get_submission_fields(submission_object=submission, sample_set_object=sample_set)
 
     # Submission context — same format as recommendation_pipeline.py
     parts = [

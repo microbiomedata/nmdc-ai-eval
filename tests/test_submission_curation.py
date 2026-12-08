@@ -1,11 +1,16 @@
 """Tests for curating a portal snapshot into eval cases. No network and no model calls."""
 
 import csv
+import json
 from pathlib import Path
 
 import pytest
 from nmdc_metadata_suggestor_ai_tool.schema_context import get_schema_view
-from nmdc_metadata_suggestor_ai_tool.utils.submission_parser import MixsExtensions, get_submission_fields
+from nmdc_metadata_suggestor_ai_tool.utils.submission_parser import (
+    MixsExtensions,
+    get_samples,
+    get_submission_fields,
+)
 
 from nmdc_ai_eval.submission_curation import (
     ENVIRONMENT_TABS,
@@ -75,6 +80,15 @@ def test_one_case_per_environmental_tab_that_has_rows(cases: list[CuratedCase]) 
     assert {case.source for case in cases} == {"https://example.invalid"}
 
 
+def test_a_case_holds_a_submission_and_a_sample_set_in_the_portals_shape(cases: list[CuratedCase]) -> None:
+    soil, water = cases
+    assert set(soil.submission) == {"study_form"}
+    assert set(soil.sample_set) == {"multi_omics_form", "sample_environment_form", "sample_data"}
+    assert soil.sample_set["sample_data"] == {"data": {"soil_data": soil.samples}}
+    # The water sample set lists two packages; its water case names the one it covers.
+    assert water.sample_set["sample_environment_form"] == {"packageName": ["water"]}
+
+
 def test_samples_keep_their_position_as_id_and_lose_the_withheld_slots(soil: CuratedCase) -> None:
     assert [sample["id"] for sample in soil.samples] == ["0", "1"]
     for sample in soil.samples:
@@ -117,16 +131,14 @@ def test_a_case_carries_nothing_that_identifies_a_person(cases: list[CuratedCase
 def test_the_suggestor_parses_a_case_exactly_as_it_parses_the_whole_submission(soil: CuratedCase) -> None:
     """A case keeps only the fields the suggestor reads. If it starts reading another, this fails."""
     raw = snapshot()
-    everything = {
-        "metadata_submission": {
-            "studyForm": raw["submission"]["study_form"],
-            "multiOmicsForm": raw["sample_sets"][0]["multi_omics_form"],
-            "packageName": ["soil"],
-        }
-    }
-    parsed = get_submission_fields(soil.submission_object)
-    assert parsed == get_submission_fields(everything)
+    parsed = get_submission_fields(soil.submission, soil.sample_set)
+    assert parsed == get_submission_fields(raw["submission"], raw["sample_sets"][0])
     assert parsed["mixs_extensions"] == ["SoilInterface"]
+    assert (parsed["gold_study_id"], parsed["ncbi_bio_project"], parsed["jgi_study_id"]) == (
+        "Gs0000001",
+        "PRJNA000001",
+        "500001",
+    )
     assert [doi["value"] for doi in parsed["dois"]] == [
         "10.1234/data",
         "10.1234/paper",
@@ -134,6 +146,10 @@ def test_the_suggestor_parses_a_case_exactly_as_it_parses_the_whole_submission(s
         "10.17504/protocols.io.example",
     ]
     assert parsed["protocol_names"] == ["Protein extraction"]
+
+
+def test_the_suggestor_finds_a_soil_cases_rows_in_its_sample_set(soil: CuratedCase) -> None:
+    assert get_samples(soil.sample_set, "soil") == soil.samples
 
 
 def test_cases_survive_a_round_trip_through_files(cases: list[CuratedCase], tmp_path: Path) -> None:
@@ -144,6 +160,16 @@ def test_cases_survive_a_round_trip_through_files(cases: list[CuratedCase], tmp_
 
 def test_load_cases_says_how_to_make_them(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="just curate-submissions"):
+        load_cases(tmp_path)
+
+
+def test_load_cases_says_to_recurate_when_a_file_was_written_under_other_rules(
+    soil: CuratedCase, tmp_path: Path
+) -> None:
+    """A case from before the suggestor took a submission and a sample set held the study as one object."""
+    stale = soil.model_dump(exclude={"submission", "sample_set"}) | {"submission_object": {}, "samples": []}
+    (tmp_path / "stale.json").write_text(json.dumps([stale]))
+    with pytest.raises(ValueError, match="Rerun `just curate-submissions`"):
         load_cases(tmp_path)
 
 
@@ -180,7 +206,7 @@ def test_field_guidance_inputs_pair_the_filled_slots_with_the_study_and_skip_cas
     cases: list[CuratedCase], soil: CuratedCase
 ) -> None:
     """The water case's submitter filled only required slots, so there is nothing to score it on."""
-    entries, documents = field_guidance_inputs(cases)
+    entries, inputs = field_guidance_inputs(cases)
     assert entries == [
         {
             "submission_id": soil.case_id,
@@ -189,4 +215,4 @@ def test_field_guidance_inputs_pair_the_filled_slots_with_the_study_and_skip_cas
             "expected_slots": [{"field_name": "ph"}, {"field_name": "tot_nitro_content"}],
         }
     ]
-    assert documents == {soil.case_id: soil.submission_object}
+    assert inputs == {soil.case_id: (soil.submission, soil.sample_set)}

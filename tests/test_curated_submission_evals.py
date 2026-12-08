@@ -1,7 +1,7 @@
 """Tests that the curate command and each eval's ``--curated-dir`` work on curated cases.
 
-No network and no model calls: the portal is stubbed, and the one test that reaches the
-suggestor replaces its pipeline with a canned answer.
+No network and no model calls: the portal is stubbed, and the tests that reach the suggestor
+run its real pipeline with a canned model answer and canned DOI lookups.
 """
 
 import importlib.util
@@ -9,12 +9,12 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
-from nmdc_metadata_suggestor_ai_tool import recommendation_pipeline
-from nmdc_metadata_suggestor_ai_tool.models.llm_output import LLMOutput, MetadataFieldSuggestion
+from nmdc_metadata_suggestor_ai_tool import llm_client as suggestor_llm_client
+from nmdc_metadata_suggestor_ai_tool.utils import build_submission_context as suggestor_submission_context
 
 from nmdc_ai_eval.submission_curation import curate, field_guidance_inputs, load_cases, save_cases
 from nmdc_ai_eval.submission_portal import PortalCredentialsMissing, PortalEndpoint, PortalRequestFailed
@@ -221,37 +221,108 @@ def test_field_guidance_refuses_to_write_curated_results_into_the_committed_resu
     assert "--curated-dir needs --results-dir" in result.stderr
 
 
-def test_field_guidance_scores_the_suggestor_against_the_slots_the_submitter_filled(
-    curated_dir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The runner's own loop, with the suggestor's pipeline swapped for a canned answer."""
-    seen: list[dict[str, Any]] = []
+CANNED_ANSWER = json.dumps(
+    {
+        "metadata_fields": [
+            {"field_name": "ph", "reason": "'replicated field plots' (description)"},
+            {"field_name": "cur_land_use", "reason": "'field plots' (description)"},
+        ]
+    }
+)
 
-    def canned_pipeline(submission_object: dict[str, Any], llm_client: Any) -> LLMOutput:
-        seen.append(submission_object)
-        return LLMOutput(
-            metadata_fields=[
-                MetadataFieldSuggestion(field_name="ph", reason="'replicated field plots' (description)"),
-                MetadataFieldSuggestion(field_name="cur_land_use", reason="'field plots' (description)"),
-            ]
-        )
 
-    monkeypatch.setattr(recommendation_pipeline, "run_recommendation_pipeline", canned_pipeline)
+@pytest.fixture
+def conversations(monkeypatch: pytest.MonkeyPatch) -> list[list[Any]]:
+    """Put a canned answer where the model is; return the messages each call would have sent it.
+
+    The suggestor's ``LLMClient`` is swapped for one whose Vertex client answers from
+    ``CANNED_ANSWER``. Its parser, schema context and conversation manager run as they are, so a
+    case that the installed suggestor cannot read shows up here as an empty conversation.
+    """
+    sent: list[list[Any]] = []
+
+    def generate_content(*, model: str, contents: list[Any], config: Any) -> SimpleNamespace:
+        sent.append(list(contents))
+        return SimpleNamespace(text=CANNED_ANSWER, usage_metadata=None)
+
+    class CannedVertexClient:
+        access_provider = "gcp"
+
+        def __init__(self, access_provider: str | None = None, model: str | None = None) -> None:
+            self.model = model
+            self.client = SimpleNamespace(models=SimpleNamespace(generate_content=generate_content))
+
+    monkeypatch.setattr(suggestor_llm_client, "LLMClient", CannedVertexClient)
+    return sent
+
+
+@pytest.fixture
+def doi_lookups(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Answer the suggestor's DOI lookups without the network; return the DOIs it asked for."""
+    asked: list[str] = []
+
+    def lookup(doi: str, **_: Any) -> SimpleNamespace:
+        asked.append(doi)
+        return SimpleNamespace(context=f"Abstract of {doi}.", publication_urls=[])
+
+    monkeypatch.setattr(suggestor_submission_context, "get_doi_description_or_abstract", lookup)
+    return asked
+
+
+def run_field_guidance(curated_dir: Path, *, enrichment: bool) -> dict[str, Any]:
+    """The runner's own loop on the curated cases, through the suggestor's pipeline backend."""
     runner = load_script(FIELD_GUIDANCE_RUNNER)
-    ground_truth, documents = field_guidance_inputs(load_cases(curated_dir))
-
-    run_data = runner.run_one_model(
-        backend="llm",
-        provider=None,
+    ground_truth, inputs = field_guidance_inputs(load_cases(curated_dir))
+    run_data: dict[str, Any] = runner.run_one_model(
+        backend="pipeline",
+        provider="gcp",
         model="not-a-real-model",
         ground_truth=ground_truth,
-        find_document=documents.get,
+        find_inputs=inputs.get,
         exclude_from_precision=set(),
+        enrichment=enrichment,
     )
+    return run_data
+
+
+def test_field_guidance_scores_the_suggestor_against_the_slots_the_submitter_filled(
+    curated_dir: Path, conversations: list[list[Any]], doi_lookups: list[str]
+) -> None:
+    run_data = run_field_guidance(curated_dir, enrichment=True)
 
     (result,) = run_data["results"]
-    assert seen == [documents[result["submission_id"]]]
     assert result["expected_slots"] == ["ph", "tot_nitro_content"]
     assert result["predicted_slots"] == ["cur_land_use", "ph"]
     assert result["scores"]["precision"] == 0.5
     assert result["scores"]["recall"] == 0.5
+
+
+def test_the_suggestor_reads_the_study_the_dois_and_the_package_from_a_curated_case(
+    curated_dir: Path, conversations: list[list[Any]], doi_lookups: list[str]
+) -> None:
+    run_field_guidance(curated_dir, enrichment=True)
+
+    (conversation,) = conversations
+    study, *abstracts, schema = conversation
+    assert study == (
+        "Submission description: Nitrogen fertilizer was applied to replicated field plots.\n"
+        "Notes: Sampled in June.\n"
+        "Study name: Fertilizer and the soil microbiome\n"
+        "Protocol descriptions: Bead beating, then precipitation.\n"
+        "Protocol names: Protein extraction"
+    )
+    # Data, publication, award and protocol DOI, each looked up and its abstract passed on.
+    assert doi_lookups == ["10.1234/data", "10.1234/paper", "10.46936/award", "10.17504/protocols.io.example"]
+    assert len(abstracts) == 4
+    assert "# SoilInterface" in schema and "tot_nitro_content" in schema
+
+
+def test_field_guidance_without_enrichment_looks_up_no_doi(
+    curated_dir: Path, conversations: list[list[Any]], doi_lookups: list[str]
+) -> None:
+    run_data = run_field_guidance(curated_dir, enrichment=False)
+
+    assert [result["predicted_slots"] for result in run_data["results"]] == [["cur_land_use", "ph"]]
+    assert doi_lookups == []
+    (conversation,) = conversations
+    assert len(conversation) == 2  # the study and the schema, with no abstract between them

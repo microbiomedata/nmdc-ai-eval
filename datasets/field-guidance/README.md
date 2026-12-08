@@ -25,7 +25,7 @@ make -f Makefiles/nmdc_metadata.Makefile nmdc-submissions-to-mongo-dev
 
 ## Why MongoDB, not a committed data file?
 
-The suggestor pipeline (`run_recommendation_pipeline`) expects the **raw submission document** as input — the same shape returned by the portal API. This includes fields not present in the repo's flat TSV:
+The suggestor pipeline (`run_recommendation_pipeline`) reads fields of a submission that are not present in the repo's flat TSV:
 
 | Field | In TSV | In MongoDB | Used by suggestor |
 |---|---|---|---|
@@ -40,6 +40,8 @@ The suggestor pipeline (`run_recommendation_pipeline`) expects the **raw submiss
 | `packageName` / `templates` | partial (`sampleData` key) | yes | yes |
 | `sampleData` (biosample values) | partial (select cols) | yes | **no** (Task 1 input is submission-level only) |
 
+MongoDB holds each submission as one `metadata_submission` document, the shape the portal API returned when the dump was made. Since suggestor 1.4.0 the pipeline takes the portal's current shape instead: a `submission` (its `study_form`) and a `sample_set` (its `multi_omics_form`, package and sample rows). [`nmdc_ai_eval.suggestor_inputs.from_legacy_document`](../../src/nmdc_ai_eval/suggestor_inputs.py) splits a document into the two. The eval stops on a document that has no `metadata_submission` rather than run on an empty study.
+
 ## Eval workflow
 
 ```
@@ -52,7 +54,10 @@ ground_truth.yaml
   Fetch full submission doc from nmdc_data_dev.nmdc_submissions
         │
         ▼
-  run_recommendation_pipeline(submission_object=doc, llm_client=client)
+  Split it into the submission and sample set the pipeline takes (from_legacy_document)
+        │
+        ▼
+  run_recommendation_pipeline(submission_object=..., sample_set_object=..., llm_client=client)
         │
         ▼
   LLMOutput.metadata_fields → set of predicted field_names
