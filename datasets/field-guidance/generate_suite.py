@@ -66,11 +66,11 @@ def format_prompt(doc: dict) -> str:
     submission_context = "\n".join(parts)
 
     # Schema context — the real slot definitions, enums, exclusions
-    mixis_extensions = parsed.get("mixis_extensions", [])
+    mixs_extensions = parsed.get("mixs_extensions", [])
     schema_context = ""
-    if mixis_extensions:
+    if mixs_extensions:
         builder = SchemaContextBuilder()
-        schema_context = builder.format_multi_interface_context(mixis_extensions)
+        schema_context = builder.format_multi_interface_context(mixs_extensions)
 
     prompt_parts = [submission_context]
     if schema_context:
