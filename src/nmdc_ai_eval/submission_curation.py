@@ -7,10 +7,11 @@ environmental tab of one sample set, which is the unit the portal calls the sugg
 * ``submission_object``: the study context, in the shape the suggestor reads and holding only
   the fields it reads. Names, emails, ORCID iDs and addresses are left behind.
 * ``samples``: the tab's rows with the withheld slots removed.
-* ``withheld``: what was removed from each row. The env triad in it is the answer key for
-  value suggestions.
+* ``withheld``: what was removed from each row. The env triad in it is the reference for value
+  suggestions, not an answer key: the submitter chose one level of detail, and a broader or a
+  more specific term for the same environment is not necessarily wrong.
 * ``filled_slots``: the optional slots the submitter gave a value for. Field guidance sees the
-  study and never the samples, so this is its answer key.
+  study and never the samples, so this is its reference.
 
 The answers are the submitter's, not an expert curator's. A slot a submitter left blank is not
 evidence that it should stay blank, and a triad value they chose can be wrong.
@@ -33,7 +34,7 @@ from nmdc_metadata_suggestor_ai_tool.utils.submission_parser import MixsExtensio
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 # What a model is asked to predict. Removed from every sample row; the values removed are the
-# answer key.
+# reference its predictions are compared with.
 TARGET_SLOTS: tuple[str, ...] = ENV_TRIAD_SLOTS
 
 # The GOLD ecosystem path restates the env triad in another vocabulary, so a model that can see
@@ -120,7 +121,7 @@ def suggestable_slots(interface: str) -> frozenset[str]:
     """The slots the suggestor can recommend for an interface.
 
     Its own filter decides. Required, deprecated and excluded slots never reach its prompt, so
-    they have no place in an answer key either.
+    they have no place in the reference either.
     """
     builder = SchemaContextBuilder()
     schema = builder.filter_slots(builder.get_interface_schema(interface))

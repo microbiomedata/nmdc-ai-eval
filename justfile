@@ -139,7 +139,7 @@ pilot-env-triad max_cases="3" model="gpt-4o-mini" env="prod": clean-env-triad-ou
 
 curated := "datasets/curated-submissions"
 
-# Fetch the submissions in submission-ids.txt and split each into model input and answer key (needs NMDC_DATA_PORTAL_REFRESH_TOKEN)
+# Fetch the submissions in submission-ids.txt and split each into model input and withheld reference (needs NMDC_DATA_PORTAL_REFRESH_TOKEN)
 curate-submissions *args="":
     uv run python {{ curated }}/curate.py {{ args }}
 

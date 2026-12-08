@@ -43,7 +43,7 @@ Every other sample slot stays visible, including ones that hint at the answer (`
 
 Two things are cleaned on the way. A term picked from a nested dropdown is stored with leading underscores (`__temperate woodland biome [ENVO:01000221]`); they are dropped. A blank cell is not an answer, so it is left out of `withheld`.
 
-Field guidance needs nothing removed. The suggestor recommends slots from the study alone and never sees the samples, so the slots the submitter filled are the answer key as they stand. Only slots the suggestor can recommend count: required, deprecated and excluded slots never reach its prompt.
+Field guidance needs nothing removed. The suggestor recommends slots from the study alone and never sees the samples, so the slots the submitter filled are the reference as they stand. Only slots the suggestor can recommend count: required, deprecated and excluded slots never reach its prompt.
 
 ## Running the evals on curated cases
 
@@ -64,10 +64,13 @@ Not covered: the supplement eval is written around one NMDC study and its supple
 
 Add its ID to `submission-ids.txt` and run `just curate-submissions`. A line that is not a valid UUID stops the run with its line number. The command prints, per case, how many samples carry a full env triad and how many optional slots are filled, which is how much of the case each eval can score.
 
-## Limits of the answer key
+## Limits of the reference
+
+What a case keeps back is a reference to compare a model's output with, not an answer key.
 
 - The answers are the submitter's, not an expert curator's. Compare [`field-guidance/ground_truth.yaml`](../field-guidance/ground_truth.yaml), where two curators picked each expected slot and gave a reason.
 - A slot a submitter left blank is not evidence that it should stay blank. Field guidance precision against `filled_slots` therefore reads low; recall is the more trustworthy number.
+- A triad can be given at a broader or a more specific level, and the submitter chose one. A suggestion that names the same environment at another level is not necessarily wrong. The `env_broad_scale` suite allows for that: `envo_scorer` gives a broader or a more specific ENVO term partial credit, by how many steps apart the two are. The env triad suite does not: it counts the slots that match the submitter's value exactly, so read its score as agreement with the submitter, not accuracy.
 - Triad values are kept as entered. Nothing checks that a CURIE exists in its ontology or carries its label, and not every value is an ENVO term: host-associated samples can carry anatomy terms.
 - Samples of one submission mostly share one triad. A per-sample score over all cases is therefore weighted toward the submissions with the most samples, and counts far fewer independent answers than samples.
 
