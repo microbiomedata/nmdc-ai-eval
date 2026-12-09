@@ -163,7 +163,7 @@ The minimum coverage threshold is **90%** (enforced via `--cov-fail-under` in pr
 - [`datasets/submission-metadata-prediction/`](datasets/submission-metadata-prediction/README.md) — **sampleData prediction** (smoke test): predict the MIxS environmental package from study name + description. 1 stratum (soil_data), 9 eval cases.
 - [`datasets/ebs-prediction/`](datasets/ebs-prediction/README.md) — **env_broad_scale prediction**: predict the broad-scale environmental context (ENVO biome term). Ontology-aware scoring. 10 strata, 100 eval cases.
 - [`datasets/field-guidance/`](datasets/field-guidance/README.md) — **Metadata Field Guidance** (Task 1): predict which biosample slots to fill, given submission-level metadata. Ground truth: 6 hand-curated submissions. Run via `just full-eval`.
-- [`datasets/curated-submissions/`](datasets/curated-submissions/README.md) — **Curated submissions**: filled-out portal submissions split into what a model sees and what is withheld to score against. `just curate-submissions` builds the cases (needs a portal refresh token); `just eval-curated-*` runs the evals above on them. The data stays local.
+- [`datasets/curated-submissions/`](datasets/curated-submissions/README.md) — **Curated submissions**: filled-out portal submissions turned into eval cases, from which each eval withholds what it scores. `just curate-submissions` builds the cases (needs a portal refresh token); `just eval-curated-*` runs the evals above on them. The data stays local.
 
 ## Access restrictions
 

@@ -44,7 +44,7 @@ from nmdc_client import StudySearch
 from nmdc_client.config import get_api_base_url
 from nmdc_metadata_suggestor_ai_tool.schema_context import SchemaContextBuilder, format_slot
 
-from nmdc_ai_eval.submission_curation import load_cases
+from nmdc_ai_eval.submission_curation import load_cases, withhold_env_triad
 
 HERE = Path(__file__).parent
 MODELS_YAML = HERE.parent / "models.yaml"
@@ -196,8 +196,9 @@ def ideal_json(values: dict[str, Any]) -> str:
 def curated_cases(curated_dir: Path) -> tuple[list[dict[str, Any]], list[tuple[str, int, int]]]:
     """Build one case per sample of each curated submission, and count kept and skipped.
 
-    Curated sample rows already have their env triad removed; the removed values are the
-    ideal. A sample whose submitter left any of the three blank is skipped, as a biosample is.
+    This eval scores the env triad, so it takes each curated case with the triad and the GOLD
+    path withheld from every row. The withheld triad is the ideal. A sample whose submitter left
+    any of the three blank is skipped, as a biosample is.
 
     Cases are dealt out one per submission tab in turn. Samples of one submission mostly share
     a triad, so this is what makes a ``--max-cases`` run cover every submission and not just
@@ -206,17 +207,18 @@ def curated_cases(curated_dir: Path) -> tuple[list[dict[str, Any]], list[tuple[s
     per_tab: list[list[dict[str, Any]]] = []
     counts: list[tuple[str, int, int]] = []  # (id, kept, skipped)
     for curated in load_cases(curated_dir):
+        view = curated.view(withhold_env_triad)
         kept = [
             {
                 "input": format_prompt(sample, curated.study_form),
                 "ideal": ideal_json(triad),
                 "tags": ["value_prediction", curated.submission_id],
             }
-            for sample in curated.samples
-            if (triad := curated.triad(sample["id"])) is not None
+            for sample in view.samples
+            if (triad := view.triad(sample["id"])) is not None
         ]
         per_tab.append(kept)
-        counts.append((curated.case_id, len(kept), len(curated.samples) - len(kept)))
+        counts.append((curated.case_id, len(kept), len(view.samples) - len(kept)))
     dealt = itertools.zip_longest(*per_tab)
     return [case for round_ in dealt for case in round_ if case is not None], counts
 

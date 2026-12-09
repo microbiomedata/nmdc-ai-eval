@@ -317,6 +317,23 @@ def test_the_suggestor_reads_the_study_the_dois_and_the_package_from_a_curated_c
     assert "# SoilInterface" in schema and "tot_nitro_content" in schema
 
 
+def test_field_guidance_sends_the_model_nothing_from_the_sample_rows(
+    curated_dir: Path, conversations: list[list[Any]], doi_lookups: list[str]
+) -> None:
+    """Field guidance withholds nothing, which holds only while the pipeline reads no rows.
+
+    The rows it is handed carry the slots it is scored on. If a suggestor release starts to send
+    rows to the model, this fails, and field guidance needs a withholding of its own.
+    """
+    run_field_guidance(curated_dir, enrichment=True)
+
+    (conversation,) = conversations
+    sent = "\n".join(str(message) for message in conversation)
+    # A sample's name, a required column, and an optional slot the eval scores.
+    for entered in ("plot-1", "USA: Michigan, Delton", "1.2 mg/kg"):
+        assert entered not in sent
+
+
 def test_field_guidance_without_enrichment_looks_up_no_doi(
     curated_dir: Path, conversations: list[list[Any]], doi_lookups: list[str]
 ) -> None:

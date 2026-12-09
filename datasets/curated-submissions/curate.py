@@ -18,7 +18,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from nmdc_ai_eval.submission_curation import CuratedCase, curate, save_cases
+from nmdc_ai_eval.submission_curation import CuratedCase, curate, save_cases, withhold_env_triad
 from nmdc_ai_eval.submission_portal import (
     PortalClient,
     PortalCredentialsMissing,
@@ -50,9 +50,10 @@ def fetch_snapshots(submission_ids: list[str]) -> None:
 
 def describe(case: CuratedCase) -> str:
     """One line on how much of a case can be scored."""
-    with_triad = sum(1 for sample in case.samples if case.triad(sample["id"]))
+    view = case.view(withhold_env_triad)
+    with_triad = sum(1 for sample in view.samples if view.triad(sample["id"]))
     return (
-        f"    {case.sample_data_slot:<24} {len(case.samples):>4} samples, "
+        f"    {case.sample_data_slot:<24} {len(case.rows):>4} samples, "
         f"{with_triad:>4} with a full env triad, {len(case.filled_slots):>3} optional slots filled"
     )
 
