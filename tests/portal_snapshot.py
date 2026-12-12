@@ -1,4 +1,4 @@
-"""A made-up portal snapshot in the shape ``PortalClient.fetch_snapshot`` returns.
+"""A made-up portal snapshot in the shape ``SubmissionApiClient.fetch_snapshot`` returns.
 
 One submission with two sample sets. The first holds a soil tab and a JGI tab; the second a
 water tab and an empty sediment tab. Every name, email, ORCID iD and address in it is listed in

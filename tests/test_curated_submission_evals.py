@@ -16,8 +16,8 @@ import pytest
 from nmdc_metadata_suggestor_ai_tool import llm_client as suggestor_llm_client
 from nmdc_metadata_suggestor_ai_tool.utils import build_submission_context as suggestor_submission_context
 
+from nmdc_ai_eval.submission_api import SubmissionApiClient, SubmissionApiError
 from nmdc_ai_eval.submission_curation import curate, field_guidance_inputs, load_cases, save_cases
-from nmdc_ai_eval.submission_portal import PortalCredentialsMissing, PortalEndpoint, PortalRequestFailed
 from nmdc_ai_eval.suite import Suite
 from tests.portal_snapshot import SUBMISSION_ID, snapshot
 
@@ -63,7 +63,10 @@ def curate_script(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType
     ids_file.write_text(f"{LISTED_ID}\n{OTHER_LISTED_ID}\n")
     monkeypatch.setattr(script, "RAW_DIR", tmp_path / "raw")
     monkeypatch.setattr(script, "CASES_DIR", tmp_path / "cases")
-    monkeypatch.setattr(script, "endpoint_from_env", lambda: PortalEndpoint("https://example.invalid", "token"))
+    # Never the portal in .env: a test that forgets to stub it reaches a host that does not exist.
+    monkeypatch.setattr(
+        script, "client_from_env", lambda debug=False: SubmissionApiClient("https://example.invalid", "token")
+    )
     monkeypatch.setattr(sys, "argv", ["curate.py", "--ids-file", str(ids_file)])
     return script
 
@@ -73,16 +76,15 @@ def stub_portal(script: ModuleType, monkeypatch: pytest.MonkeyPatch, unreadable:
     fetched: list[str] = []
 
     class FakeClient:
-        def __init__(self, endpoint: PortalEndpoint) -> None:
-            self.endpoint = endpoint
+        base_url = "https://example.invalid"
 
         def fetch_snapshot(self, submission_id: str) -> dict[str, Any]:
             if submission_id in unreadable:
-                raise PortalRequestFailed("HTTP 403: your portal account cannot read this submission")
+                raise SubmissionApiError("NMDC API request failed with HTTP 403.")
             fetched.append(submission_id)
             return snapshot()
 
-    monkeypatch.setattr(script, "PortalClient", FakeClient)
+    monkeypatch.setattr(script, "client_from_env", lambda debug=False: FakeClient())
     return fetched
 
 
@@ -111,15 +113,15 @@ def test_curate_reports_a_submission_it_cannot_read_and_still_curates_the_rest(
     with pytest.raises(SystemExit, match="could not be fetched"):
         curate_script.main()
 
-    assert f"{OTHER_LISTED_ID}  FAILED: HTTP 403" in capsys.readouterr().out
+    assert f"{OTHER_LISTED_ID}  FAILED: NMDC API request failed with HTTP 403" in capsys.readouterr().out
     assert [path.stem for path in curate_script.CASES_DIR.glob("*.json")] == [LISTED_ID]
 
 
 def test_curate_without_a_token_says_what_to_set(curate_script: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
-    def no_token() -> PortalEndpoint:
-        raise PortalCredentialsMissing("NMDC_DATA_PORTAL_REFRESH_TOKEN is not set.")
+    def no_token(debug: bool = False) -> None:
+        raise ValueError("NMDC_DATA_PORTAL_REFRESH_TOKEN is not set.")
 
-    monkeypatch.setattr(curate_script, "endpoint_from_env", no_token)
+    monkeypatch.setattr(curate_script, "client_from_env", no_token)
 
     with pytest.raises(SystemExit, match="NMDC_DATA_PORTAL_REFRESH_TOKEN is not set"):
         curate_script.main()

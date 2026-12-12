@@ -22,13 +22,11 @@ from nmdc_ai_eval.llm_judge.judge_response import (
     parse_judge_response,
 )
 from nmdc_ai_eval.llm_judge.output_model import JudgeOutput
-from nmdc_ai_eval.submission_api import SubmissionApiClient
 from nmdc_ai_eval.submission_curation import CaseView, CuratedCase, withhold_env_triad
 
 JUDGE_MAX_OUTPUT_TOKENS = 100_000
 
 __all__ = [
-    "SubmissionApiClient",
     "build_judge_json_schema",
     "build_judge_system_prompt",
     "evaluate_case",

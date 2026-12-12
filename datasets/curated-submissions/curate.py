@@ -18,14 +18,13 @@ import json
 from pathlib import Path
 from typing import Any
 
-from nmdc_ai_eval.submission_curation import CuratedCase, curate, save_cases, withhold_env_triad
-from nmdc_ai_eval.submission_portal import (
-    PortalClient,
-    PortalCredentialsMissing,
-    PortalRequestFailed,
-    endpoint_from_env,
+from nmdc_ai_eval.submission_api import (
+    SubmissionApiClient,
+    SubmissionApiError,
+    client_from_env,
     load_submission_ids,
 )
+from nmdc_ai_eval.submission_curation import CuratedCase, curate, save_cases, withhold_env_triad
 
 HERE = Path(__file__).parent
 IDS_FILE = HERE / "submission-ids.txt"
@@ -33,14 +32,13 @@ RAW_DIR = HERE / "raw"
 CASES_DIR = HERE / "cases"
 
 
-def fetch_snapshots(submission_ids: list[str]) -> None:
+def fetch_snapshots(client: SubmissionApiClient, submission_ids: list[str]) -> None:
     """Fetch each submission and save what the portal returned. A failure is reported, not fatal."""
-    client = PortalClient(endpoint_from_env())
-    print(f"Fetching {len(submission_ids)} submission(s) from {client.endpoint.base_url}")
+    print(f"Fetching {len(submission_ids)} submission(s) from {client.base_url}")
     for submission_id in submission_ids:
         try:
             snapshot = client.fetch_snapshot(submission_id)
-        except PortalRequestFailed as exc:
+        except SubmissionApiError as exc:
             print(f"  {submission_id}  FAILED: {exc}")
             continue
         path = RAW_DIR / f"{submission_id}.json"
@@ -75,6 +73,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--ids-file", type=Path, default=IDS_FILE, help="file listing submission IDs, one per line")
     parser.add_argument("--refresh", action="store_true", help="fetch submissions again even if raw/ has them")
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="print bounded API response diagnostics to stderr; submission contents may be sensitive",
+    )
     args = parser.parse_args()
 
     submission_ids = load_submission_ids(args.ids_file)
@@ -84,9 +87,11 @@ def main() -> None:
     to_fetch = [i for i in submission_ids if args.refresh or not (RAW_DIR / f"{i}.json").exists()]
     if to_fetch:
         try:
-            fetch_snapshots(to_fetch)
-        except PortalCredentialsMissing as exc:
+            client = client_from_env(debug=args.debug)
+        except ValueError as exc:
+            # No refresh token in the environment, or a portal URL that is not HTTPS.
             raise SystemExit(f"Error: {exc}") from exc
+        fetch_snapshots(client, to_fetch)
 
     # cases/ mirrors the ID list: a submission taken off the list drops out of the evals.
     for stale in CASES_DIR.glob("*.json"):

@@ -1,19 +1,88 @@
-"""Client for fetching and normalizing NMDC metadata submissions."""
+"""Client for fetching NMDC metadata submissions from the submission portal API.
+
+The portal serves one submission in several calls: the submission itself, which holds the study
+form and lists its sample sets, then one call per sample set for the sample rows and the forms
+that belong to those samples. ``SubmissionApiClient.fetch_snapshot`` makes those calls and returns
+the responses as they came. Nothing is reshaped: since suggestor 1.4.0 the pipelines take the
+portal's own two objects.
+
+``client_from_env`` reads the credentials from the environment:
+
+    NMDC_DATA_PORTAL_REFRESH_TOKEN   your portal refresh token, shown on your profile page once signed in
+    NMDC_DATA_PORTAL_URL             optional; the portal to read from. Defaults to production.
+
+A snapshot holds names, emails, ORCID iDs and shipping addresses, so it stays out of version
+control. ``submission_curation`` turns one into something an eval can use.
+"""
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
-from typing import Any, NoReturn, cast
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, cast
 from urllib.parse import quote, urlsplit
 
 import requests
 
+PRODUCTION_URL = "https://data.microbiomedata.org"
 ACCESS_TOKEN_TTL_SECONDS = 24 * 60 * 60
 ACCESS_TOKEN_REFRESH_MARGIN_SECONDS = 5 * 60
 HTTP_ERROR_BODY_LIMIT = 1000
 DEBUG_RESPONSE_BODY_LIMIT = 10_000
+
+
+class SubmissionApiError(RuntimeError):
+    """Raised when the submission API refuses a request or cannot be reached."""
+
+
+def load_submission_ids(path: Path) -> list[str]:
+    """Read submission IDs from a file holding one per line.
+
+    Blank lines and anything after a ``#`` are ignored. A line that is not a UUID is an error
+    here, with its line number, instead of a 404 from the portal later.
+    """
+    submission_ids: list[str] = []
+    for line_number, line in enumerate(path.read_text().splitlines(), start=1):
+        text = line.split("#", 1)[0].strip()
+        if not text:
+            continue
+        try:
+            submission_id = str(uuid.UUID(text))
+        except ValueError:
+            raise ValueError(f"{path}:{line_number}: {text!r} is not a UUID") from None
+        if submission_id in submission_ids:
+            raise ValueError(f"{path}:{line_number}: {submission_id} is listed twice")
+        submission_ids.append(submission_id)
+    return submission_ids
+
+
+def client_from_env(load_dotenv_file: bool = True, debug: bool = False) -> SubmissionApiClient:
+    """Build a client from the environment, optionally loading a .env first.
+
+    Raises:
+        ValueError: when no refresh token is set, or the portal URL is not an HTTPS URL.
+    """
+    if load_dotenv_file:
+        from dotenv import load_dotenv
+
+        load_dotenv()
+
+    refresh_token = os.environ.get("NMDC_DATA_PORTAL_REFRESH_TOKEN")
+    if not refresh_token:
+        raise ValueError(
+            "NMDC_DATA_PORTAL_REFRESH_TOKEN is not set. Copy the refresh token from your profile page on the "
+            "submission portal into .env (see .env.example)."
+        )
+    return SubmissionApiClient(
+        base_url=os.environ.get("NMDC_DATA_PORTAL_URL") or PRODUCTION_URL,
+        refresh_token=refresh_token,
+        debug=debug,
+    )
 
 
 class SubmissionApiClient:
@@ -69,11 +138,6 @@ class SubmissionApiClient:
         if method == "GET" and url in self._get_response_cache:
             return self._get_response_cache[url]
 
-        headers = kwargs.get("headers")
-        # A placeholder lets cached sample-set requests use the current access token.
-        if isinstance(headers, dict) and headers.get("Authorization") == "******":
-            headers["Authorization"] = f"Bearer {self.access_token or ''}"
-
         try:
             response = requests.request(method, url, timeout=self.timeout, **kwargs)
             self._debug_response(method, url, response)
@@ -81,14 +145,14 @@ class SubmissionApiClient:
         except requests.HTTPError as exc:
             raise self._http_error(exc) from exc
         except requests.RequestException as exc:
-            raise RuntimeError(f"NMDC API request failed: {exc}") from exc
+            raise SubmissionApiError(f"NMDC API request failed: {exc}") from exc
 
         payload = cast(dict[str, Any], response.json())
         if method == "GET":
             self._get_response_cache[url] = payload
         return payload
 
-    def _http_error(self, error: requests.HTTPError) -> RuntimeError:
+    def _http_error(self, error: requests.HTTPError) -> SubmissionApiError:
         """Format an HTTP failure with a bounded response body."""
         response = error.response
         body = response.text if response is not None else ""
@@ -98,7 +162,7 @@ class SubmissionApiClient:
 
         status = response.status_code if response is not None else "unknown"
         detail = f" Response body: {body}" if body else ""
-        return RuntimeError(f"NMDC API request failed with HTTP {status}.{detail}")
+        return SubmissionApiError(f"NMDC API request failed with HTTP {status}.{detail}")
 
     def refresh_access_token(self) -> str:
         """Exchange the refresh token and record when the access token expires."""
@@ -122,100 +186,35 @@ class SubmissionApiClient:
             return self.access_token
         return self.refresh_access_token()
 
-    def fetch_submission(self, submission_id: str) -> dict[str, Any]:
-        """Fetch a submission and normalize direct API responses for the suggestor."""
+    def _get(self, path: str) -> dict[str, Any]:
+        """GET an API path with a valid access token."""
         access_token = self._get_access_token()
-        url = f"{self.base_url}/api/metadata_submission/{quote(submission_id, safe='')}"
-        submission = self._request_json(
+        return self._request_json(
             "GET",
-            url,
+            f"{self.base_url}{path}",
             headers={"Authorization": f"Bearer {access_token}"},
         )
-        if isinstance(submission.get("metadata_submission"), dict):
-            return submission
 
-        study_form = submission.get("study_form")
-        if not isinstance(study_form, dict):
-            self._raise_invalid_submission(submission)
-        return self._normalize_submission(submission, study_form)
+    def fetch_submission(self, submission_id: str) -> dict[str, Any]:
+        """Fetch a submission record as the API returns it: the study form and a list of its sample sets."""
+        return self._get(f"/api/metadata_submission/{quote(submission_id, safe='')}")
 
-    def _normalize_submission(
-        self,
-        submission: dict[str, Any],
-        study_form: dict[str, Any],
-    ) -> dict[str, Any]:
-        """Wrap direct study/sample-set fields in the suggestor's expected shape."""
-        package_names, sample_data = self._fetch_sample_sets(submission.get("sample_sets"))
-        multiomics_form = submission.get("multi_omics_form")
-        normalized: dict[str, Any] = {
-            "studyForm": study_form,
-            "multiOmicsForm": multiomics_form if isinstance(multiomics_form, dict) else {},
-            "packageName": sorted(package_names),
+    def fetch_sample_set(self, sample_set_id: str) -> dict[str, Any]:
+        """Fetch a sample set record as the API returns it: its forms and its sample rows."""
+        return self._get(f"/api/metadata_submission/sample_set/{quote(sample_set_id, safe='')}")
+
+    def fetch_snapshot(self, submission_id: str) -> dict[str, Any]:
+        """Everything the portal holds for one submission, as it was returned.
+
+        ``submission`` is the submission record and ``sample_sets`` the full record of each
+        sample set it lists, in the same order. ``source`` and ``fetched_at`` say where and
+        when, because a submission can be edited after it is fetched.
+        """
+        submission = self.fetch_submission(submission_id)
+        sample_sets = [self.fetch_sample_set(str(listed["id"])) for listed in submission["sample_sets"]]
+        return {
+            "source": self.base_url,
+            "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "submission": submission,
+            "sample_sets": sample_sets,
         }
-        if sample_data:
-            normalized["sampleData"] = sample_data
-        submission["metadata_submission"] = normalized
-
-        if self.debug:
-            print(
-                "[debug] Normalized the direct submission response "
-                "('study_form') to the suggestor's expected "
-                "'metadata_submission' wrapper.",
-                file=sys.stderr,
-            )
-        return submission
-
-    def _fetch_sample_sets(
-        self,
-        sample_sets: Any,
-    ) -> tuple[set[str], dict[str, list[Any]]]:
-        """Collect package names and merge sample records from sample-set details."""
-        package_names: set[str] = set()
-        sample_data: dict[str, list[Any]] = {}
-        if not isinstance(sample_sets, list):
-            return package_names, sample_data
-
-        for sample_set in sample_sets:
-            if not isinstance(sample_set, dict):
-                continue
-            templates = sample_set.get("templates")
-            if not isinstance(templates, list):
-                templates = []
-            package_names.update(template for template in templates if isinstance(template, str))
-            sample_set_id = sample_set.get("id")
-            if not isinstance(sample_set_id, str):
-                continue
-
-            detail = self._request_json(
-                "GET",
-                f"{self.base_url}/api/metadata_submission/sample_set/{quote(sample_set_id, safe='')}",
-                headers={"Authorization": "******"},
-            )
-            self._merge_sample_data(sample_data, detail.get("sample_data"))
-        return package_names, sample_data
-
-    @staticmethod
-    def _merge_sample_data(
-        sample_data: dict[str, list[Any]],
-        sample_data_response: Any,
-    ) -> None:
-        """Append well-formed package records from one sample-set response."""
-        if not isinstance(sample_data_response, dict):
-            return
-        data = sample_data_response.get("data")
-        if not isinstance(data, dict):
-            return
-        for package, records in data.items():
-            if isinstance(package, str) and isinstance(records, list):
-                sample_data.setdefault(package, []).extend(records)
-
-    def _raise_invalid_submission(self, submission: dict[str, Any]) -> NoReturn:
-        """Raise a useful error when the API response has neither supported shape."""
-        if self.debug:
-            response_keys = ", ".join(sorted(submission))
-            print(
-                "[debug] API response is missing a dictionary-valued "
-                f"'metadata_submission' field; top-level keys: {response_keys or '(none)'}.",
-                file=sys.stderr,
-            )
-        raise ValueError("NMDC API response did not contain a metadata_submission object.")
