@@ -115,7 +115,7 @@ def _response(payload: object) -> MagicMock:
 
 def test_fetch_submission_exchanges_refresh_token_then_uses_access_token() -> None:
     with patch(
-        "nmdc_ai_eval.llm_judge.submission_api.requests.request",
+        "nmdc_ai_eval.submission_api.requests.request",
         side_effect=[
             _response({"access_token": "access-token"}),
             _response({"id": "nmdc:sub-1", "metadata_submission": {}}),
@@ -147,7 +147,7 @@ def test_fetch_submission_normalizes_direct_api_shape_for_suggestor() -> None:
         ],
     }
     with patch(
-        "nmdc_ai_eval.llm_judge.submission_api.requests.request",
+        "nmdc_ai_eval.submission_api.requests.request",
         side_effect=[
             _response({"access_token": "access-token"}),
             _response(direct_submission),
@@ -173,7 +173,7 @@ def test_fetch_submission_collects_sample_set_data() -> None:
     }
     sample_set = {"sample_data": {"data": {"soil_data": [{"samp_name": "sample-a"}]}}}
     with patch(
-        "nmdc_ai_eval.llm_judge.submission_api.requests.request",
+        "nmdc_ai_eval.submission_api.requests.request",
         side_effect=[
             _response({"access_token": "access-token"}),
             _response(direct_submission),
@@ -211,7 +211,7 @@ def test_api_client_surfaces_http_error_body_without_scrubbing() -> None:
     response = MagicMock(status_code=403, text='{"detail":"Invalid refresh-token"}')
     error = requests.HTTPError("Denied", response=response)
     with (
-        patch("nmdc_ai_eval.llm_judge.submission_api.requests.request", side_effect=error),
+        patch("nmdc_ai_eval.submission_api.requests.request", side_effect=error),
         pytest.raises(RuntimeError, match=r'HTTP 403\. Response body: \{"detail":"Invalid refresh-token"\}'),
     ):
         api.fetch_submission("submission-1")
@@ -221,14 +221,14 @@ def test_api_client_truncates_long_http_error_body() -> None:
     response = MagicMock(status_code=403, text="x" * 2000)
     error = requests.HTTPError("Denied", response=response)
     with (
-        patch("nmdc_ai_eval.llm_judge.submission_api.requests.request", side_effect=error),
+        patch("nmdc_ai_eval.submission_api.requests.request", side_effect=error),
         pytest.raises(RuntimeError, match=r"\.\.\. \[truncated\]"),
     ):
         SubmissionApiClient("https://data.example.org", "refresh-token").fetch_submission("id")
 
 
 def test_api_client_rejects_refresh_response_without_access_token() -> None:
-    with patch("nmdc_ai_eval.llm_judge.submission_api.requests.request", return_value=_response({})):
+    with patch("nmdc_ai_eval.submission_api.requests.request", return_value=_response({})):
         api = SubmissionApiClient("https://data.example.org", "refresh-token")
         with pytest.raises(ValueError, match="did not contain an access token"):
             api.fetch_submission("submission-1")
@@ -236,7 +236,7 @@ def test_api_client_rejects_refresh_response_without_access_token() -> None:
 
 def test_api_client_rejects_submission_without_metadata_document() -> None:
     with patch(
-        "nmdc_ai_eval.llm_judge.submission_api.requests.request",
+        "nmdc_ai_eval.submission_api.requests.request",
         side_effect=[_response({"access_token": "access-token"}), _response({"id": "submission-1"})],
     ):
         api = SubmissionApiClient("https://data.example.org", "refresh-token")
@@ -248,7 +248,7 @@ def test_api_client_debug_logs_response_and_redacts_known_credentials(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     with patch(
-        "nmdc_ai_eval.llm_judge.submission_api.requests.request",
+        "nmdc_ai_eval.submission_api.requests.request",
         return_value=_response(
             {
                 "access_token": "secret-access-token",
@@ -273,7 +273,7 @@ def test_api_client_debug_logs_response_shape_on_invalid_submission(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     with patch(
-        "nmdc_ai_eval.llm_judge.submission_api.requests.request",
+        "nmdc_ai_eval.submission_api.requests.request",
         side_effect=[
             _response({"access_token": "access-token"}),
             _response({"id": "submission-1", "error": "not found"}),
@@ -290,7 +290,7 @@ def test_api_client_debug_logs_response_shape_on_invalid_submission(
 
 def test_api_client_reuses_access_token_until_near_expiry() -> None:
     with patch(
-        "nmdc_ai_eval.llm_judge.submission_api.requests.request",
+        "nmdc_ai_eval.submission_api.requests.request",
         side_effect=[
             _response({"access_token": "access-token"}),
             _response({"id": "first", "metadata_submission": {}}),
@@ -307,11 +307,11 @@ def test_api_client_reuses_access_token_until_near_expiry() -> None:
 
 
 def test_api_client_refreshes_access_token_before_expiry() -> None:
-    from nmdc_ai_eval.llm_judge import submission_api
+    from nmdc_ai_eval import submission_api
 
     with (
         patch(
-            "nmdc_ai_eval.llm_judge.submission_api.requests.request",
+            "nmdc_ai_eval.submission_api.requests.request",
             side_effect=[
                 _response({"access_token": "first-token"}),
                 _response({"id": "first", "metadata_submission": {}}),
