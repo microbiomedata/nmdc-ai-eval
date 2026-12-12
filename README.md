@@ -93,9 +93,11 @@ just eval-sampledata     # sampleData: 9 cases × 5 models (smoke test)
 
 ### Submission Suggestor LLM-Judge eval
 
-Fetches submission documents from the authenticated NMDC API, runs the
-production suggestor pipeline, and scores its response using an LLM judge.
-Add IDs to [`datasets/llm-judge/submission-ids.txt`](datasets/llm-judge/submission-ids.txt).
+Runs the production suggestor pipelines on the
+[curated submissions](datasets/curated-submissions/README.md) and scores the
+response using an LLM judge. Run `just curate-submissions` first; the
+submissions are the ones listed in
+[`datasets/curated-submissions/submission-ids.txt`](datasets/curated-submissions/submission-ids.txt).
 The [`datasets/llm-judge/judge-rubric.yaml`](datasets/llm-judge/judge-rubric.yaml)
 contains the expert-defined metrics and 1–4 criteria. Completeness is null for
 abstentions and excluded from the mean score in those cases.
@@ -176,7 +178,7 @@ The minimum coverage threshold is **90%** (enforced via `--cov-fail-under` in pr
 - [`datasets/submission-metadata-prediction/`](datasets/submission-metadata-prediction/README.md) — **sampleData prediction** (smoke test): predict the MIxS environmental package from study name + description. 1 stratum (soil_data), 9 eval cases.
 - [`datasets/ebs-prediction/`](datasets/ebs-prediction/README.md) — **env_broad_scale prediction**: predict the broad-scale environmental context (ENVO biome term). Ontology-aware scoring. 10 strata, 100 eval cases.
 - [`datasets/field-guidance/`](datasets/field-guidance/README.md) — **Metadata Field Guidance** (Task 1): predict which biosample slots to fill, given submission-level metadata. Ground truth: 6 hand-curated submissions. Run via `just full-eval`.
-- [`datasets/curated-submissions/`](datasets/curated-submissions/README.md) — **Curated submissions**: filled-out portal submissions turned into eval cases, from which each eval withholds what it scores. `just curate-submissions` builds the cases (needs a portal refresh token); `just eval-curated-*` runs the evals above on them. The data stays local.
+- [`datasets/curated-submissions/`](datasets/curated-submissions/README.md) — **Curated submissions**: filled-out portal submissions turned into eval cases, from which each eval withholds what it scores. `just curate-submissions` builds the cases (needs a portal refresh token); `just eval-curated-*` runs the evals above on them, and `just eval-llm-judge` the LLM judge. The data stays local.
 
 ## Access restrictions
 

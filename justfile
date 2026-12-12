@@ -124,7 +124,7 @@ compare-pipeline-results *args="":
 eval-supplement-triad *args="":
     uv run python datasets/supplement-triad/run_supplement_eval.py {{ args }}
 
-# Fetch submissions and evaluate suggestor responses with the configured LLM judge.
+# Run the suggestor on the curated submissions and score its responses with the configured LLM judge (run `just curate-submissions` first)
 eval-llm-judge *args="":
     uv run python datasets/llm-judge/run_eval.py {{ args }}
 

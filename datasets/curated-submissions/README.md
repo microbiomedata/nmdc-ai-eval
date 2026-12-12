@@ -64,11 +64,11 @@ Two things happen to a value on its way into `withheld`. A term picked from a ne
 
 Field guidance keeps nothing back, and its reference is not in `withheld`. The suggestor recommends slots from the study alone and never reads the samples, so the reference is `case.filled_slots`: each optional slot the submitter gave a value for, with the number of rows that have one. Only slots the suggestor can recommend count: required, deprecated and excluded slots never reach its prompt. A test fails if a suggestor release starts to send rows to the model.
 
-One limit, as of suggestor 1.4.1: `get_env_triad_recommendation` looks a package's rows up under `<package name>_data`. That is the portal's own key for soil, water, air, sediment and wastewater sludge. For the other seven packages it is not (`plant-associated_data` against the portal's `plant_associated_data`), so the pipeline finds no rows in such a view and suggests nothing.
+One limit, as of suggestor 1.4.1: `get_env_triad_recommendation` looks a package's rows up under `<package name>_data`. That is the portal's own key for soil, water, air, sediment and wastewater sludge. For the other seven packages it is not (`plant-associated_data` against the portal's `plant_associated_data`), so the pipeline finds no rows in such a view and suggests nothing. The LLM judge runs that pipeline, so for a case of one of those seven it grades the recommendation pipeline's suggestions alone.
 
 ## Running the evals on curated cases
 
-Each eval that takes a submission or a sample as input reads the cases through `--curated-dir`. The recipes below pass it, and keep every suite and result under this directory.
+Each eval that takes a submission or a sample as input reads the cases through `--curated-dir`. The `eval-curated-*` recipes below pass it, and keep every suite and result under this directory. The LLM judge reads the cases here by default and writes to its own gitignored `datasets/llm-judge/pipeline-results/`.
 
 | Eval | Command | Model sees | Scored against |
 |---|---|---|---|
@@ -76,8 +76,9 @@ Each eval that takes a submission or a sample as input reads the cases through `
 | Env triad suite | `just eval-curated-env-triad --max-cases 20 --models gpt-4o-mini` | study form and one row, under `withhold_env_triad` | that row's withheld triad |
 | `env_broad_scale` suite | `just eval-curated-ebs` | study text, and the sample's local scale, medium, location and depth | the sample's `env_broad_scale` |
 | sampleData suite | `just eval-curated-sampledata` | study name and description | the tab |
+| [LLM judge](../llm-judge/README.md) | `just eval-llm-judge` | the study and the tab's rows, under `withhold_env_triad` | no reference: a judge model grades each suggestion against what the suggestor was shown |
 
-The last two already chose their own columns from a table of samples. They read each row as the submitter entered it and build their prompts as they do for the committed table.
+The EBS and sampleData suites already chose their own columns from a table of samples. They read each row as the submitter entered it and build their prompts as they do for the committed table.
 
 The field guidance command takes the same flags as `run_pipeline_eval.py` (`--provider`, `--model`, `--no-enrichment`). The env triad suite makes one model call per sample per model, so start with `--max-cases`. A capped run takes one sample from each submission tab in turn, so it covers every submission.
 

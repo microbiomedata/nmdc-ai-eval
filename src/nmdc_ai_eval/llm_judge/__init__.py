@@ -1,4 +1,4 @@
-"""Run the NMDC submission suggestor and score its output with an LLM judge."""
+"""Run the NMDC submission suggestor on curated cases and score its output with an LLM judge."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from nmdc_ai_eval.llm_judge.judge_response import (
 )
 from nmdc_ai_eval.llm_judge.output_model import JudgeOutput
 from nmdc_ai_eval.llm_judge.submission_api import SubmissionApiClient
+from nmdc_ai_eval.submission_curation import CaseView, CuratedCase, withhold_env_triad
 
 JUDGE_MAX_OUTPUT_TOKENS = 100_000
 
@@ -30,23 +31,11 @@ __all__ = [
     "SubmissionApiClient",
     "build_judge_json_schema",
     "build_judge_system_prompt",
-    "evaluate_submission",
+    "evaluate_case",
     "load_rubric",
-    "load_submission_ids",
     "parse_judge_response",
     "resolve_suggestor_provider",
 ]
-
-
-def load_submission_ids(path: str) -> list[str]:
-    """Read submission IDs, ignoring blank lines and comments; reject duplicates."""
-    with open(path, encoding="utf-8") as file:
-        submission_ids = [line.strip() for line in file if line.strip() and not line.lstrip().startswith("#")]
-    if not submission_ids:
-        raise ValueError(f"{path} has no submission IDs; add at least one ID before running.")
-    if len(set(submission_ids)) != len(submission_ids):
-        raise ValueError(f"{path} contains duplicate submission IDs.")
-    return submission_ids
 
 
 def resolve_suggestor_provider(
@@ -107,84 +96,30 @@ def _create_suggestor_client(provider: str, model: str | None) -> LLMClient:
             os.environ.pop(key_name, None)
 
 
-def _submission_packages(submission: dict[str, Any]) -> list[str]:
-    """Return unique, non-empty package names from the normalized submission."""
-    metadata = submission.get("metadata_submission")
-    packages = metadata.get("packageName") if isinstance(metadata, dict) else None
-    if not isinstance(packages, list):
-        return []
-    return sorted({package for package in packages if isinstance(package, str) and package})
-
-
-def _submission_sample_records(submission: dict[str, Any], package: str | None) -> list[Any]:
-    """Return package sample records, filling missing IDs with stable row indexes."""
-    metadata = submission.get("metadata_submission")
-    sample_data = metadata.get("sampleData") if isinstance(metadata, dict) else None
-    if not isinstance(sample_data, dict) or not package:
-        return []
-
-    package_data = sample_data.get("data")
-    if not isinstance(package_data, dict):
-        package_data = sample_data
-    records: list[Any] = []
-    for candidate in (package, f"{package}_data", package.removesuffix("_data")):
-        candidate_records = package_data.get(candidate)
-        if isinstance(candidate_records, list):
-            records = candidate_records
-            break
-    return [
-        {**record, "id": record.get("id") or str(index)}
-        for index, record in enumerate(records)
-        if isinstance(record, dict)
-    ]
-
-
-def _run_package_suggestor(
-    submission: dict[str, Any],
-    suggestor: LLMClient,
-    package: str | None,
-) -> Any:
-    """Run the suggestor for one package and add any environmental-triad fields."""
-    kwargs: dict[str, Any] = {"submission_object": submission, "llm_client": suggestor}
-    if package:
-        kwargs["interface_name"] = package
-    suggestion = run_recommendation_pipeline(**kwargs)
-
-    records = _submission_sample_records(submission, package)
-    if records and package:
-        triad = get_env_triad_recommendation(
-            llm_client=suggestor,
-            samples=records,
-            submission_object=submission,
-            interface_names=[package],
-        )
-        suggestion.metadata_fields.extend(triad.metadata_fields)
+def _run_suggestor(view: CaseView, interface: str, suggestor: LLMClient) -> Any:
+    """Run both production pipelines on one case and add the environmental-triad fields."""
+    suggestion = run_recommendation_pipeline(
+        submission_object=view.submission,
+        sample_set_object=view.sample_set,
+        llm_client=suggestor,
+        interface_name=interface,
+    )
+    triad = get_env_triad_recommendation(
+        llm_client=suggestor,
+        submission_object=view.submission,
+        sample_set_object=view.sample_set,
+        interface_names=[interface],
+    )
+    suggestion.metadata_fields.extend(triad.metadata_fields)
     return suggestion
 
 
-def _run_suggestor(
-    submission: dict[str, Any],
-    suggestor: LLMClient,
-) -> Any:
-    """Run the production pipeline for each package in the submission."""
-    packages: list[str | None] = []
-    packages.extend(_submission_packages(submission))
-    if not packages:
-        packages.append(None)
-    suggestions = [_run_package_suggestor(submission, suggestor, package) for package in packages]
-
-    primary = suggestions[0]
-    for additional in suggestions[1:]:
-        primary.metadata_fields.extend(additional.metadata_fields)
-    return primary
-
-
 def _build_judge_input(
-    submission: dict[str, Any],
+    view: CaseView,
     suggestion_data: dict[str, Any],
     suggestions: list[dict[str, Any]],
 ) -> str:
-    """Serialize the submission, suggestor output, and required suggestion identities."""
+    """Serialize what the suggestor was given, its output, and required suggestion identities."""
     task = {
         "suggestion_count": len(suggestions),
         "required_suggestion_indexes": list(range(len(suggestions))),
@@ -199,7 +134,8 @@ def _build_judge_input(
     }
     return json.dumps(
         {
-            "submission": submission,
+            "submission": view.submission,
+            "sample_set": view.sample_set,
             "suggestor_response": suggestion_data,
             "judge_task": task,
         },
@@ -208,24 +144,27 @@ def _build_judge_input(
     )
 
 
-def evaluate_submission(
-    submission_id: str,
-    submission: dict[str, Any],
+def evaluate_case(
+    case: CuratedCase,
     suggestor_provider: str,
     suggestor_model: str | None,
     judge_model: Any,
     judge_model_name: str,
     rubric: dict[str, Any],
 ) -> dict[str, Any]:
-    """Run the suggestor, judge each result, and return a serializable report."""
+    """Run the suggestor on one curated case, judge each result, and return a serializable report."""
+    # The env triad is among the things graded, so the suggestor is not handed the triad the
+    # submitter entered. The judge gets the same view: the rubric grades against the submission
+    # materials, not against a gold answer.
+    view = case.view(withhold_env_triad)
     suggestor = _create_suggestor_client(suggestor_provider, suggestor_model)
-    suggestion = _run_suggestor(submission, suggestor)
+    suggestion = _run_suggestor(view, case.interface, suggestor)
     suggestion_data = suggestion.model_dump(mode="json")
     suggestions = suggestion_data.get("metadata_fields")
     if not isinstance(suggestions, list):
         raise ValueError("Suggestor response must contain a metadata_fields list.")
 
-    judge_input = _build_judge_input(submission, suggestion_data, suggestions)
+    judge_input = _build_judge_input(view, suggestion_data, suggestions)
     prompt_kwargs: dict[str, Any] = {
         "system": build_judge_system_prompt(rubric),
         "temperature": 0.0,
@@ -237,7 +176,8 @@ def evaluate_submission(
     judged = parse_judge_response(response.text(), rubric, expected_suggestions=suggestions)
 
     return {
-        "submission_id": submission_id,
+        "case_id": case.case_id,
+        "submission_id": case.submission_id,
         "suggestor_provider": suggestor.access_provider,
         "suggestor_model": suggestor.model,
         "judge_model": judge_model_name,

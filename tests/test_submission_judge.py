@@ -5,47 +5,26 @@ import json
 import os
 import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
+from nmdc_metadata_suggestor_ai_tool.models.llm_output import LLMOutput, MetadataFieldSuggestion
 
 from nmdc_ai_eval.llm_judge import (
     SubmissionApiClient,
-    _submission_sample_records,
     build_judge_json_schema,
     build_judge_system_prompt,
-    evaluate_submission,
+    evaluate_case,
     load_rubric,
-    load_submission_ids,
     parse_judge_response,
     resolve_suggestor_provider,
 )
 from nmdc_ai_eval.llm_judge.output_model import JudgeOutput
-
-
-def test_submission_sample_records_match_data_suffix_and_assign_row_ids() -> None:
-    submission = {
-        "metadata_submission": {
-            "packageName": ["soil"],
-            "sampleData": {
-                "data": {
-                    "soil_data": [
-                        {"samp_name": "sample-a", "depth": "0-10 cm"},
-                        {"id": "sample-b", "samp_name": "sample-b"},
-                    ]
-                }
-            },
-        }
-    }
-
-    assert _submission_sample_records(submission, "soil") == [
-        {"id": "0", "samp_name": "sample-a", "depth": "0-10 cm"},
-        {"id": "sample-b", "samp_name": "sample-b"},
-    ]
-
+from nmdc_ai_eval.submission_curation import CuratedCase, curate, save_cases, withhold_env_triad
+from tests.portal_snapshot import PERSONAL_DETAILS, SUBMISSION_ID, snapshot
 
 RUBRIC = {
     "metrics": [
@@ -357,23 +336,6 @@ def test_api_client_refreshes_access_token_before_expiry() -> None:
     )
 
 
-def test_load_submission_ids_rejects_empty_and_duplicates(tmp_path) -> None:
-    ids_file = tmp_path / "ids.txt"
-    ids_file.write_text("\n  \n", encoding="utf-8")
-    with pytest.raises(ValueError, match="no submission IDs"):
-        load_submission_ids(str(ids_file))
-
-    ids_file.write_text("same\nsame\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="duplicate"):
-        load_submission_ids(str(ids_file))
-
-
-def test_load_submission_ids_strips_surrounding_whitespace(tmp_path) -> None:
-    ids_file = tmp_path / "ids.txt"
-    ids_file.write_text("# comment\n\n  submission-1  \n\n submission-2\n", encoding="utf-8")
-    assert load_submission_ids(str(ids_file)) == ["submission-1", "submission-2"]
-
-
 def test_checked_in_expert_rubric_is_valid() -> None:
     rubric_path = Path(__file__).parents[1] / "datasets" / "llm-judge" / "judge-rubric.yaml"
     rubric = load_rubric(str(rubric_path))
@@ -683,28 +645,45 @@ def test_cborg_client_uses_repository_api_key_name(
     assert "CBORG_KEY" not in os.environ
 
 
-@pytest.mark.parametrize("supports_schema", [False, True])
-def test_evaluate_submission_runs_production_pipeline_and_judge(supports_schema: bool) -> None:
-    suggestion_data = {"metadata_fields": [{"field_name": "env_medium", "value": "soil"}]}
-    pipeline_output = SimpleNamespace(model_dump=lambda mode: suggestion_data)
-    judge_response = SimpleNamespace(text=lambda: json.dumps(_judge_payload(_judge_suggestion(completeness=3))))
+def _soil_case() -> CuratedCase:
+    """The soil tab of the made-up snapshot: two rows, with an env triad and a GOLD path entered."""
+    soil, _water = curate(snapshot())
+    return soil
+
+
+def _judged(case: CuratedCase, supports_schema: bool = False) -> SimpleNamespace:
+    """Run ``evaluate_case`` with stand-ins for both pipelines and the judge; return what each was given.
+
+    ``autospec`` gives each pipeline stand-in the installed suggestor's signature, so a release
+    that changes what a pipeline takes fails here instead of on a paid run.
+    """
+    recommended = LLMOutput(metadata_fields=[MetadataFieldSuggestion(field_name="ph", reason="'field plots'")])
+    triad = LLMOutput(
+        metadata_fields=[
+            MetadataFieldSuggestion(id="0", field_name="env_medium", reason="soil plots", value="soil [ENVO:00001998]")
+        ]
+    )
+    judge_payload = _judge_payload(
+        _judge_suggestion(index=0, field_name="ph"),
+        _judge_suggestion(index=1, sample_id="0", field_name="env_medium"),
+    )
     judge_model = MagicMock()
     judge_model.supports_schema = supports_schema
-    judge_model.prompt.return_value = judge_response
+    judge_model.prompt.return_value = SimpleNamespace(text=lambda: json.dumps(judge_payload))
     suggestor_client = SimpleNamespace(access_provider="pnnl", model="test-model")
     client_type = MagicMock(return_value=suggestor_client)
-    submission = {"metadata_submission": {"studyForm": {"studyName": "Test"}}}
 
     with (
         patch(
-            "nmdc_ai_eval.llm_judge.run_recommendation_pipeline",
-            return_value=pipeline_output,
-        ) as pipeline,
+            "nmdc_ai_eval.llm_judge.run_recommendation_pipeline", autospec=True, return_value=recommended
+        ) as recommendation_pipeline,
+        patch(
+            "nmdc_ai_eval.llm_judge.get_env_triad_recommendation", autospec=True, return_value=triad
+        ) as triad_pipeline,
         patch("nmdc_ai_eval.llm_judge.LLMClient", client_type),
     ):
-        result = evaluate_submission(
-            submission_id="submission-1",
-            submission=submission,
+        result = evaluate_case(
+            case=case,
             suggestor_provider="pnnl",
             suggestor_model="test-model",
             judge_model=judge_model,
@@ -712,33 +691,101 @@ def test_evaluate_submission_runs_production_pipeline_and_judge(supports_schema:
             rubric=RUBRIC,
         )
 
-    client_type.assert_called_once_with(access_provider="pnnl", model="test-model")
-    pipeline.assert_called_once_with(submission_object=submission, llm_client=suggestor_client)
+    return SimpleNamespace(
+        result=result,
+        client_type=client_type,
+        suggestor_client=suggestor_client,
+        recommendation_pipeline=recommendation_pipeline,
+        triad_pipeline=triad_pipeline,
+        judge_model=judge_model,
+        # The triad's suggestions are added to the recommendation pipeline's output.
+        suggestor_response=recommended.model_dump(mode="json"),
+    )
+
+
+@pytest.mark.parametrize("supports_schema", [False, True])
+def test_evaluate_case_runs_both_production_pipelines_and_judge(supports_schema: bool) -> None:
+    case = _soil_case()
+    view = case.view(withhold_env_triad)
+
+    judged = _judged(case, supports_schema)
+
+    judged.client_type.assert_called_once_with(access_provider="pnnl", model="test-model")
+    judged.recommendation_pipeline.assert_called_once_with(
+        submission_object=view.submission,
+        sample_set_object=view.sample_set,
+        llm_client=judged.suggestor_client,
+        interface_name="SoilInterface",
+    )
+    judged.triad_pipeline.assert_called_once_with(
+        llm_client=judged.suggestor_client,
+        submission_object=view.submission,
+        sample_set_object=view.sample_set,
+        interface_names=["SoilInterface"],
+    )
+    judge_model = judged.judge_model
     judge_model.prompt.assert_called_once()
-    judge_input = json.loads(judge_model.prompt.call_args_list[0].args[0])
+    judge_input = json.loads(judge_model.prompt.call_args.args[0])
     assert judge_input == {
-        "submission": submission,
-        "suggestor_response": suggestion_data,
+        "submission": view.submission,
+        "sample_set": view.sample_set,
+        "suggestor_response": judged.suggestor_response,
         "judge_task": {
-            "suggestion_count": 1,
-            "required_suggestion_indexes": [0],
+            "suggestion_count": 2,
+            "required_suggestion_indexes": [0, 1],
             "suggestions_to_grade": [
-                {"index": 0, "field_name": "env_medium", "sample_id": None},
+                {"index": 0, "field_name": "ph", "sample_id": None},
+                {"index": 1, "field_name": "env_medium", "sample_id": "0"},
             ],
         },
     }
-    assert result["submission_id"] == "submission-1"
+    result = judged.result
+    assert result["case_id"] == case.case_id
+    assert result["submission_id"] == SUBMISSION_ID
     assert result["mean_score"] == 3.8
-    assert result["suggestions"][0]["field_name"] == "env_medium"
+    assert [item["field_name"] for item in result["suggestions"]] == ["ph", "env_medium"]
     assert result["summary"] == "The suggestion is well supported. No major failure pattern was identified."
     assert result["suggestor_provider"] == "pnnl"
     assert result["suggestor_model"] == "test-model"
-    judge_model.prompt.assert_called_once()
+    assert result["suggestor_response"] == judged.suggestor_response
     assert judge_model.prompt.call_args.kwargs["max_tokens"] == 100_000
     if supports_schema:
         assert judge_model.prompt.call_args.kwargs["schema"] is JudgeOutput
     else:
         assert "schema" not in judge_model.prompt.call_args.kwargs
+
+
+def test_neither_the_suggestor_nor_the_judge_is_shown_the_entered_triad_or_who_submitted() -> None:
+    """The suggestor is graded on the env triad, so it must not be handed the submitter's.
+
+    The judge gets what the suggestor got. Names, emails and ORCID iDs reach neither model.
+    """
+    judged = _judged(_soil_case())
+
+    shown = [judged.judge_model.prompt.call_args.args[0]]
+    for pipeline in (judged.recommendation_pipeline, judged.triad_pipeline):
+        given = pipeline.call_args.kwargs
+        shown.append(json.dumps([given["submission_object"], given["sample_set_object"]]))
+
+    for text in shown:
+        # The triad of both rows, and the GOLD path that gives it away.
+        for entered in ("ENVO:01000221", "ENVO:00000114", "ENVO:00005749", "ENVO:00000446", "Terrestrial"):
+            assert entered not in text
+        for detail in PERSONAL_DETAILS:
+            assert detail not in text
+        # What a triad is suggested from stays: the study, and the rest of each row.
+        assert "Nitrogen fertilizer" in text
+        assert "USA: Michigan, Delton" in text
+
+
+def _load_runner() -> ModuleType:
+    runner_path = Path(__file__).parents[1] / "datasets" / "llm-judge" / "run_eval.py"
+    spec = importlib.util.spec_from_file_location("llm-judge_runner", runner_path)
+    assert spec is not None and spec.loader is not None
+    runner = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = runner
+    spec.loader.exec_module(runner)
+    return runner
 
 
 @pytest.mark.parametrize(
@@ -748,39 +795,34 @@ def test_evaluate_submission_runs_production_pipeline_and_judge(supports_schema:
         (["--version", "3"], "03"),
     ],
 )
-def test_runner_creates_a_distinct_judge_model_for_each_submission(
+def test_runner_scores_each_curated_case_with_a_distinct_judge_model(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
     version_args: list[str],
     expected_version: str,
 ) -> None:
-    runner_path = Path(__file__).parents[1] / "datasets" / "llm-judge" / "run_eval.py"
-    spec = importlib.util.spec_from_file_location("llm-judge_runner", runner_path)
-    assert spec is not None and spec.loader is not None
-    runner = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = runner
-    spec.loader.exec_module(runner)
+    runner = _load_runner()
+    curated_dir = tmp_path / "cases"
+    curated_dir.mkdir()
+    save_cases(curate(snapshot()), curated_dir / f"{SUBMISSION_ID}.json")
+    output_dir = tmp_path / "results"
 
     first_judge = object()
     second_judge = object()
-    api = MagicMock()
-    api.fetch_submission.side_effect = [
-        {"metadata_submission": {"id": "first"}},
-        {"metadata_submission": {"id": "second"}},
-    ]
     evaluate = MagicMock(
         side_effect=[
-            {"submission_id": "first", "mean_score": 4},
-            {"submission_id": "second", "mean_score": 3},
+            {
+                "mean_score": 4,
+                "suggestor_response": {"metadata_fields": [{"field_name": "ph"}, {"field_name": "env_medium"}]},
+            },
+            {"mean_score": 3, "suggestor_response": {"metadata_fields": [{"field_name": "ph"}]}},
         ]
     )
     monkeypatch.setattr(runner, "load_dotenv", lambda: None)
-    monkeypatch.setattr(runner, "load_submission_ids", lambda _path: ["first", "second"])
     monkeypatch.setattr(runner, "load_rubric", lambda _path: RUBRIC)
-    monkeypatch.setattr(runner, "SubmissionApiClient", lambda **_kwargs: api)
-    monkeypatch.setattr(runner, "evaluate_submission", evaluate)
+    monkeypatch.setattr(runner, "evaluate_case", evaluate)
     monkeypatch.setattr(runner.llm, "get_model", MagicMock(side_effect=[first_judge, second_judge]))
-    monkeypatch.setenv("REFRESH_TOKEN", "test-refresh-token")
     monkeypatch.setattr(
         sys,
         "argv",
@@ -788,8 +830,10 @@ def test_runner_creates_a_distinct_judge_model_for_each_submission(
             "run_eval.py",
             "--suggestor-provider",
             "pnnl",
+            "--curated-dir",
+            str(curated_dir),
             "--output-dir",
-            str(tmp_path),
+            str(output_dir),
             *version_args,
         ],
     )
@@ -800,9 +844,30 @@ def test_runner_creates_a_distinct_judge_model_for_each_submission(
         (("gpt-5.2",),),
         (("gpt-5.2",),),
     ]
+    # One case per environmental tab of the made-up submission.
+    assert [call.kwargs["case"].sample_data_slot for call in evaluate.call_args_list] == ["soil_data", "water_data"]
     assert evaluate.call_args_list[0].kwargs["judge_model"] is first_judge
     assert evaluate.call_args_list[1].kwargs["judge_model"] is second_judge
     assert evaluate.call_args_list[0].kwargs["suggestor_provider"] == "pnnl"
     assert evaluate.call_args_list[0].kwargs["suggestor_model"] is None
-    result_files = list((tmp_path / expected_version).glob("results-*.json"))
+    # A case the suggestor returned no env triad for is visible in the run's output.
+    printed = capsys.readouterr().out
+    assert "soil_data: mean judge score 4/4 (suggestions: 2, for the env triad: 1)" in printed
+    assert "water_data: mean judge score 3/4 (suggestions: 1, for the env triad: 0)" in printed
+    result_files = list((output_dir / expected_version).glob("results-*.json"))
     assert len(result_files) == 1
+
+
+def test_runner_says_to_curate_first_when_there_are_no_cases(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runner = _load_runner()
+    monkeypatch.setattr(runner, "load_dotenv", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["run_eval.py", "--suggestor-provider", "pnnl", "--curated-dir", str(tmp_path)])
+
+    with pytest.raises(SystemExit):
+        runner.main()
+
+    assert "Run `just curate-submissions` first" in capsys.readouterr().err
