@@ -21,6 +21,10 @@ Usage:
     # Sweep all available models across both backends
     python run_pipeline_eval.py --sweep
 
+    # Score against curated portal submissions instead of ground_truth.yaml and MongoDB
+    python run_pipeline_eval.py --backend llm --model gpt-4o \
+        --curated-dir ../curated-submissions/cases --results-dir ../curated-submissions/results/field-guidance
+
 Output: pipeline-results/{model}_{timestamp}.yaml per model, with
         elapsed_seconds, input_tokens, output_tokens, est_cost_usd.
 
@@ -31,9 +35,11 @@ prediction is Task 2 (Metadata Completion), a separate evaluation.
 """
 
 import argparse
+import functools
 import json
 import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +49,8 @@ from pymongo import MongoClient
 from nmdc_ai_eval.llm_adapter import LLMLibraryAdapter
 from nmdc_ai_eval.pricing import estimate_cost
 from nmdc_ai_eval.scoring import score_sets
+from nmdc_ai_eval.submission_curation import field_guidance_inputs, load_cases
+from nmdc_ai_eval.suggestor_inputs import PROTOCOL_SECTIONS, SuggestorInput, from_legacy_document
 
 HERE = Path(__file__).parent
 GROUND_TRUTH = HERE / "ground_truth.yaml"
@@ -56,6 +64,16 @@ def load_ground_truth() -> list[dict[str, Any]]:
     with open(GROUND_TRUTH) as f:
         data = yaml.safe_load(f)
         return list(data["submissions"])  # type: ignore[index]
+
+
+def find_in_mongo(collection: Any, submission_id: str) -> SuggestorInput | None:
+    """Look a submission up by its portal ID in the nmdc_submissions collection.
+
+    The collection holds each submission as one ``metadata_submission`` document, so what comes
+    back is that document split into the two objects the pipeline takes.
+    """
+    document: dict[str, Any] | None = collection.find_one({"id": submission_id})
+    return from_legacy_document(document) if document is not None else None
 
 
 # ---------------------------------------------------------------------------
@@ -272,31 +290,27 @@ def _resolve_llm_model_for_verify(pipeline_model: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _strip_dois(doc: dict[str, Any]) -> dict[str, Any]:
-    """Return a deep copy of a submission doc with all DOI fields blanked.
+def _strip_dois(inputs: SuggestorInput) -> SuggestorInput:
+    """Return a deep copy of a submission and its sample set with every DOI removed.
 
     This prevents the suggestor pipeline from running its DOI waterfall
     and PDF download, so the LLM sees only the study description, notes,
-    and schema context — no publication abstracts or full text.
+    protocol text and schema context — no publication abstracts or full text.
     """
     import copy
 
-    stripped = copy.deepcopy(doc)
-    ms = stripped.get("metadata_submission", {})
-    sf = ms.get("studyForm", {})
-    sf.pop("dataDois", None)
-    sf.pop("publicationDois", None)
-    mf = ms.get("multiOmicsForm", {})
-    mf.pop("awardDois", None)
-    # Also strip protocol DOIs
-    omics = mf.get("nmdc:OmicsProcessing", {})
-    blocks = omics.values() if isinstance(omics, dict) else []
-    for protocol_block in blocks:
-        if isinstance(protocol_block, dict):
-            for ep in protocol_block.get("externalProtocols", []):
-                if isinstance(ep, dict):
-                    ep.pop("doi", None)
-    return stripped
+    submission, sample_set = copy.deepcopy(inputs)
+    study_form = submission.get("study_form", {})
+    study_form.pop("dataDois", None)
+    study_form.pop("publicationDois", None)
+    multi_omics_form = sample_set.get("multi_omics_form", {})
+    multi_omics_form.pop("awardDois", None)
+    # Each protocol section maps a role to one protocol, which can carry a DOI of its own.
+    for section in PROTOCOL_SECTIONS:
+        for protocol in (multi_omics_form.get(section) or {}).values():
+            if isinstance(protocol, dict):
+                protocol.pop("doi", None)
+    return SuggestorInput(submission, sample_set)
 
 
 def run_one_model(
@@ -304,7 +318,7 @@ def run_one_model(
     provider: str | None,
     model: str | None,
     ground_truth: list[dict[str, Any]],
-    collection: Any,
+    find_inputs: Callable[[str], SuggestorInput | None],
     exclude_from_precision: set[str],
     enrichment: bool = True,
     verify: bool = False,
@@ -335,9 +349,9 @@ def run_one_model(
     results: list[dict[str, Any]] = []
     for entry in ground_truth:
         submission_id = entry["submission_id"]
-        doc = collection.find_one({"id": submission_id})
-        if doc is None:
-            print(f"SKIP: {submission_id} not in MongoDB")
+        inputs = find_inputs(submission_id)
+        if inputs is None:
+            print(f"SKIP: {submission_id} not found")
             results.append(
                 {
                     "submission_id": submission_id,
@@ -347,14 +361,13 @@ def run_one_model(
                     "provider": provider or "llm",
                     "enrichment": enrichment,
                     "status": "skipped",
-                    "reason": "submission not found in MongoDB",
+                    "reason": "submission document not found",
                 }
             )
             continue
 
-        doc.pop("_id", None)
         if not enrichment:
-            doc = _strip_dois(doc)
+            inputs = _strip_dois(inputs)
         expected = {s["field_name"] for s in entry["expected_slots"]}
         print(f"=== {entry['study_name'][:70]} ===")
         print(f"  Expected: {sorted(expected)}")
@@ -378,7 +391,8 @@ def run_one_model(
         t0 = time.time()
         try:
             output = run_recommendation_pipeline(
-                submission_object=doc,
+                submission_object=inputs.submission,
+                sample_set_object=inputs.sample_set,
                 llm_client=llm_client,
             )
             elapsed = round(time.time() - t0, 2)
@@ -595,12 +609,34 @@ def main() -> None:
         default="mongodb://localhost:27017/nmdc_data_dev",
         help="MongoDB URI for data-dev submissions",
     )
+    parser.add_argument(
+        "--curated-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Score against curated submission cases (datasets/curated-submissions/cases) "
+            "instead of ground_truth.yaml and MongoDB. Needs --results-dir."
+        ),
+    )
+    parser.add_argument(
+        "--results-dir",
+        type=Path,
+        default=RESULTS_DIR,
+        help="Where result YAMLs are written (default: pipeline-results/ beside this script)",
+    )
     args = parser.parse_args()
 
-    ground_truth = load_ground_truth()
-    mongo_client = MongoClient(args.mongo_uri)
-    db = mongo_client.get_default_database()
-    collection = db["nmdc_submissions"]
+    find_inputs: Callable[[str], SuggestorInput | None]
+    if args.curated_dir:
+        if args.results_dir == RESULTS_DIR:
+            # pipeline-results/ is committed; results on curated submissions must not land in it.
+            parser.error("--curated-dir needs --results-dir")
+        ground_truth, curated_inputs = field_guidance_inputs(load_cases(args.curated_dir))
+        find_inputs = curated_inputs.get
+    else:
+        ground_truth = load_ground_truth()
+        collection = MongoClient(args.mongo_uri).get_default_database()["nmdc_submissions"]
+        find_inputs = functools.partial(find_in_mongo, collection)
 
     enrichment = not args.no_enrichment
     exclude = set() if args.strict else ENV_TRIAD
@@ -631,7 +667,7 @@ def main() -> None:
     else:
         configs = [("pipeline", args.provider, args.model or "")]
 
-    RESULTS_DIR.mkdir(exist_ok=True)
+    args.results_dir.mkdir(parents=True, exist_ok=True)
     timestamp = time.strftime("%Y%m%d-%H%M%S")
 
     all_runs: list[dict[str, Any]] = []
@@ -641,7 +677,7 @@ def main() -> None:
             provider=provider,
             model=model or None,
             ground_truth=ground_truth,
-            collection=collection,
+            find_inputs=find_inputs,
             exclude_from_precision=exclude,
             enrichment=enrichment,
             verify=args.verify,
@@ -653,7 +689,7 @@ def main() -> None:
         backend_slug = f"{provider}" if provider else "llm"
         enrich_slug = "enriched" if enrichment else "no-enrichment"
         verify_slug = "_verified" if args.verify else ""
-        result_path = RESULTS_DIR / f"{model_slug}_{backend_slug}_{enrich_slug}{verify_slug}_{timestamp}.yaml"
+        result_path = args.results_dir / f"{model_slug}_{backend_slug}_{enrich_slug}{verify_slug}_{timestamp}.yaml"
         per_model_data: dict[str, Any] = {
             "eval_name": "field-guidance-pipeline",
             "scoring": "strict" if args.strict else "env-triad-excluded",

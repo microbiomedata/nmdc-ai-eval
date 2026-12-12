@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Evaluate the submission suggestor with a configurable LLM judge."""
+"""Evaluate the submission suggestor on curated cases with a configurable LLM judge."""
 
 import argparse
 import json
-import os
-import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -12,19 +10,24 @@ import llm
 from dotenv import load_dotenv
 
 from nmdc_ai_eval.llm_judge import (
-    SubmissionApiClient,
-    evaluate_submission,
+    evaluate_case,
     load_rubric,
-    load_submission_ids,
     resolve_suggestor_provider,
 )
+from nmdc_ai_eval.submission_curation import TARGET_SLOTS, load_cases
 
 HERE = Path(__file__).parent
+CURATED_CASES = HERE.parent / "curated-submissions" / "cases"
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ids-file", type=Path, default=HERE / "submission-ids.txt")
+    parser.add_argument(
+        "--curated-dir",
+        type=Path,
+        default=CURATED_CASES,
+        help="Curated cases to score, as written by `just curate-submissions`.",
+    )
     parser.add_argument("--rubric-file", type=Path, default=HERE / "judge-rubric.yaml")
     parser.add_argument("--output-dir", type=Path, default=HERE / "pipeline-results")
     parser.add_argument(
@@ -32,11 +35,6 @@ def main() -> None:
         type=int,
         default=0,
         help="Output version folder (default: 00).",
-    )
-    parser.add_argument(
-        "--debug",
-        action="store_true",
-        help="Print bounded API response diagnostics to stderr; submission contents may be sensitive.",
     )
     parser.add_argument(
         "--suggestor-provider",
@@ -60,38 +58,23 @@ def main() -> None:
     load_dotenv()
     try:
         suggestor_provider = resolve_suggestor_provider(args.suggestor_provider)
-    except ValueError as exc:
+        cases = load_cases(args.curated_dir)
+    except (FileNotFoundError, ValueError) as exc:
         parser.error(str(exc))
-    submission_ids = load_submission_ids(str(args.ids_file))
     rubric = load_rubric(str(args.rubric_file))
-    refresh_token = os.environ.get("REFRESH_TOKEN")
-    if not refresh_token:
-        parser.error("Set REFRESH_TOKEN in the environment or .env file.")
-    api = SubmissionApiClient(
-        base_url=os.environ.get("SERVER_API_URL", "https://data.microbiomedata.org"),
-        refresh_token=refresh_token,
-        debug=args.debug,
-    )
-    if args.debug:
-        print(
-            "Debug mode is enabled; API response content may include sensitive submission metadata.",
-            file=sys.stderr,
-        )
 
     suggestor_model_label = args.suggestor_model or "provider default"
     print(
-        f"Scoring {len(submission_ids)} submissions "
+        f"Scoring {len(cases)} cases "
         f"(suggestor: {suggestor_provider}/{suggestor_model_label}; judge: {args.judge_model})"
     )
     results = []
-    for submission_id in submission_ids:
-        submission = api.fetch_submission(submission_id)
-        # Keep judge instances isolated: each submission gets a new model object
-        # and a prompt containing only that submission's context.
+    for case in cases:
+        # Keep judge instances isolated: each case gets a new model object
+        # and a prompt containing only that case's context.
         judge_model = llm.get_model(args.judge_model)
-        result = evaluate_submission(
-            submission_id=submission_id,
-            submission=submission,
+        result = evaluate_case(
+            case=case,
             suggestor_provider=suggestor_provider,
             suggestor_model=args.suggestor_model,
             judge_model=judge_model,
@@ -99,7 +82,13 @@ def main() -> None:
             rubric=rubric,
         )
         results.append(result)
-        print(f"  {submission_id}: mean judge score {result['mean_score']}/4")
+        # The count for the env triad shows a case whose rows the suggestor did not find.
+        suggestions = result["suggestor_response"]["metadata_fields"]
+        for_triad = sum(1 for suggestion in suggestions if suggestion["field_name"] in TARGET_SLOTS)
+        print(
+            f"  {case.case_id}: mean judge score {result['mean_score']}/4 "
+            f"(suggestions: {len(suggestions)}, for the env triad: {for_triad})"
+        )
 
     version_dir = args.output_dir / f"{args.version:02d}"
     version_dir.mkdir(parents=True, exist_ok=True)

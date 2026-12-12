@@ -19,6 +19,10 @@ datasets/env-triad-prediction/env-triad-suite.yaml
 # Individual result YAMLs are timestamped and never overwritten.
 datasets/llm-judge/pipeline-results/
 
+# Curated portal submissions: what is fetched (raw/), what is curated from it (cases/) and
+# every suite or result built on those stay local. Submission portal data is not public.
+datasets/curated-submissions/*/
+
 # === Standard Python (GitHub template) ===
 
 # Byte-compiled / optimized / DLL files

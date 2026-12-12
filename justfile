@@ -124,7 +124,7 @@ compare-pipeline-results *args="":
 eval-supplement-triad *args="":
     uv run python datasets/supplement-triad/run_supplement_eval.py {{ args }}
 
-# Fetch submissions and evaluate suggestor responses with the configured LLM judge.
+# Run the suggestor on the curated submissions and score its responses with the configured LLM judge (run `just curate-submissions` first)
 eval-llm-judge *args="":
     uv run python datasets/llm-judge/run_eval.py {{ args }}
 
@@ -138,6 +138,34 @@ eval-env-triad: clean-env-triad-outputs generate-env-triad run-env-triad
 pilot-env-triad max_cases="3" model="gpt-4o-mini" env="prod": clean-env-triad-outputs
     uv run python datasets/env-triad-prediction/generate_suite.py --max-cases {{ max_cases }} --models {{ model }} --env {{ env }}
     just run-env-triad
+
+# --- Curated submissions (filled-out portal submissions as eval cases; see datasets/curated-submissions) ---
+
+curated := "datasets/curated-submissions"
+
+# Fetch the submissions in submission-ids.txt and cut each into eval cases, one per environmental tab (needs NMDC_DATA_PORTAL_REFRESH_TOKEN)
+curate-submissions *args="":
+    uv run python {{ curated }}/curate.py {{ args }}
+
+# Field guidance on curated submissions. Example: just eval-curated-field-guidance --provider gcp
+eval-curated-field-guidance *args="":
+    uv run python datasets/field-guidance/run_pipeline_eval.py --curated-dir {{ curated }}/cases --results-dir {{ curated }}/results/field-guidance {{ args }}
+
+# env_broad_scale suite on curated submissions: generate + run + ontology score
+eval-curated-ebs:
+    uv run python datasets/ebs-prediction/generate_suite.py --curated-dir {{ curated }}/cases --min-pool 1 --output-dir {{ curated }}/suites
+    just run {{ curated }}/suites/ebs-suite.yaml
+    uv run python -m nmdc_ai_eval.envo_scorer {{ curated }}/suites/ebs-suite-output/results.tsv
+
+# sampleData suite on curated submissions: generate + run
+eval-curated-sampledata:
+    uv run python datasets/submission-metadata-prediction/generate_suite.py --curated-dir {{ curated }}/cases --min-pool 1 --output-dir {{ curated }}/suites
+    just run {{ curated }}/suites/sampledata-suite.yaml
+
+# Env triad suite on curated submissions: generate + run. Example: just eval-curated-env-triad --max-cases 20 --models gpt-4o-mini
+eval-curated-env-triad *args="":
+    uv run python datasets/env-triad-prediction/generate_suite.py --curated-dir {{ curated }}/cases --output {{ curated }}/suites/env-triad-suite.yaml {{ args }}
+    just run {{ curated }}/suites/env-triad-suite.yaml
 
 # --- Cleanup ---
 
@@ -168,6 +196,10 @@ clean-env-triad-outputs:
 clean-supplement-triad-outputs:
     rm -rf datasets/supplement-triad/pipeline-results/
 
-clean-outputs: clean-sampledata-outputs clean-ebs-outputs clean-field-guidance-outputs clean-env-triad-outputs clean-supplement-triad-outputs
+# Removes suites and results only. The fetched snapshots (raw/) and curated cases (cases/) stay.
+clean-curated-outputs:
+    rm -rf {{ curated }}/suites/ {{ curated }}/results/
+
+clean-outputs: clean-sampledata-outputs clean-ebs-outputs clean-field-guidance-outputs clean-env-triad-outputs clean-supplement-triad-outputs clean-curated-outputs
 
 clean-all: clean-cache clean-suites clean-outputs
