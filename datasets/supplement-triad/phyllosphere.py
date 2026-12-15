@@ -9,8 +9,9 @@ to fetch. That pair is why the study was chosen: one DOI yields files, the other
 yields nothing, and the files carry values the model can be scored against.
 
 Everything specific to this case lives here: the identifiers, the fixture
-loaders, the submission object the pipeline needs, and the two references.
-``run_supplement_eval.py`` beside it calls the model and scores the arms.
+loaders, the submission and sample set objects the pipeline needs, and the two
+references. ``run_supplement_eval.py`` beside it calls the model and scores
+the arms.
 
 Snapshot provenance: ``README.md`` in this directory.
 """
@@ -30,6 +31,7 @@ from nmdc_ai_eval.env_triad_scoring import (
     reference_from_rows,
     rekey_reference,
 )
+from nmdc_ai_eval.suggestor_inputs import SuggestorInput
 
 STUDY_ID = "nmdc:sty-11-e4yb9z58"
 PUBLICATION_DOI = "10.1038/s41467-023-36515-y"
@@ -57,24 +59,37 @@ def load_biosamples(path: Path = BIOSAMPLES_FIXTURE) -> list[dict[str, Any]]:
         return resources
 
 
-def submission_object_for(study: dict[str, Any]) -> dict[str, Any]:
-    """A submission-portal shaped object carrying only what the study record gives.
+def suggestor_inputs_for(
+    study: dict[str, Any],
+    samples: list[dict[str, Any]],
+    *,
+    notes: str | None = None,
+) -> SuggestorInput:
+    """Submission and sample set objects in the portal shape suggestor 1.4+ expects.
 
-    Going through the pipeline's submission path, rather than ``study_context``,
-    makes it fetch the publication abstract itself, exactly as it would for a
-    real submission, and exercises the award DOI routing the ticket asks about.
+    Going through the pipeline's submission path makes it fetch the publication
+    abstract itself, exactly as it would for a real submission, and exercises
+    the award DOI routing the ticket asks about. ``notes`` carries optional
+    free-text study context (such as formatted supplementary tables), since
+    suggestor 1.4.0 removed the pipeline's ``study_context`` parameter.
     """
-    return {
-        "metadata_submission": {
-            "packageName": [INTERFACE],
-            "studyForm": {
-                "studyName": study["name"],
-                "description": study["description"],
-                "publicationDois": [{"value": PUBLICATION_DOI, "provider": None}],
-            },
-            "multiOmicsForm": {"awardDois": [{"value": AWARD_DOI, "provider": "jgi"}]},
-        }
+    study_form: dict[str, Any] = {
+        "studyName": study["name"],
+        "description": study["description"],
+        "publicationDois": [{"value": PUBLICATION_DOI, "provider": None}],
     }
+    if notes:
+        study_form["notes"] = notes
+    return SuggestorInput(
+        submission={"study_form": study_form},
+        sample_set={
+            "multi_omics_form": {"awardDois": [{"value": AWARD_DOI, "provider": "jgi"}]},
+            "sample_environment_form": {"packageName": [INTERFACE]},
+            # Suggestor 1.4.1's get_samples() looks up f"{interface_value}_data"
+            # ("plant-associated_data") rather than the portal's "plant_associated_data".
+            "sample_data": {"data": {f"{INTERFACE}_data": list(samples)}},
+        },
+    )
 
 
 def strip_triad(samples: list[dict[str, Any]]) -> list[dict[str, Any]]:

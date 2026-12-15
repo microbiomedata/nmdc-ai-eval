@@ -12,7 +12,7 @@ is installed from its `main` branch and called through its public API
 
 | File | Holds |
 |---|---|
-| `datasets/supplement-triad/phyllosphere.py` | identifiers, snapshot loaders, the submission object the pipeline needs, the two references |
+| `datasets/supplement-triad/phyllosphere.py` | identifiers, snapshot loaders, the submission and sample set objects the pipeline needs, the two references |
 | `datasets/supplement-triad/data/` | the NMDC API snapshot of the study and its biosamples (provenance in the [README](../datasets/supplement-triad/README.md#snapshot-provenance)) |
 | `datasets/supplement-triad/run_supplement_eval.py` | runs both arms through `get_env_triad_recommendation`, scores, writes results |
 | `src/nmdc_ai_eval/env_triad_scoring.py` | parsing both triad dialects (`ENVO_00000446`, capitalised labels, pipe-joined cells), joining references to samples, reading an output back by sample id, coverage, arm comparison |
@@ -20,9 +20,10 @@ is installed from its `main` branch and called through its public API
 | `src/nmdc_ai_eval/supplement_context.py` | `format_supplement_context`: builds the supplement arm's context from a retrieval result |
 | `datasets/supplement-triad/pipeline-results/` | the runs |
 
-`format_supplement_context` belongs to the eval, not the tool. The pipeline accepts
-`study_context` as plain strings and has no supplement formatter of its own, so how the
-supplements are presented is an input this eval chooses.
+`format_supplement_context` belongs to the eval, not the tool. The suggestor has no
+supplement formatter of its own, so how the supplements are presented is an input this eval
+chooses (passed via `submission["study_form"]["notes"]` since suggestor 1.4.0 removed
+`study_context`).
 
 Run it:
 
