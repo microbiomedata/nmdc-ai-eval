@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the suggestor's env triad pipeline with and without supplements, and score both.
 
-The test case (study, snapshot, submission object, references) is defined in
+The test case (study, snapshot, suggestor inputs, references) is defined in
 phyllosphere.py beside this file; see README.md in this directory for the design.
 
 Usage:
@@ -30,6 +30,7 @@ from nmdc_metadata_suggestor_ai_tool.llm_client import LLMClient
 from nmdc_metadata_suggestor_ai_tool.models.llm_output import LLMOutput
 from nmdc_metadata_suggestor_ai_tool.publication_ingestion.download_pdf import remove_temp_files
 from nmdc_metadata_suggestor_ai_tool.publication_ingestion.supplements import retrieve_supplements
+from nmdc_metadata_suggestor_ai_tool.utils.submission_parser import get_samples
 
 from nmdc_ai_eval.env_triad_scoring import (
     Reference,
@@ -63,12 +64,13 @@ def run_arm(
     name: str,
     llm_client: LLMClient,
     submission_object: dict[str, Any],
-    samples: list[dict[str, Any]],
-    study_context: list[str],
+    sample_set_object: dict[str, Any],
     chunk_size: int,
 ) -> tuple[LLMOutput, float, list[str]]:
     """Run one arm; return its output, wall time, and any per-chunk pipeline errors."""
-    logger.info("arm %s: %d samples, %d context messages", name, len(samples), len(study_context))
+    n_samples = len(get_samples(sample_set_object, phyllosphere.INTERFACE))
+    notes = submission_object.get("study_form", {}).get("notes")
+    logger.info("arm %s: %d samples, %d notes chars", name, n_samples, len(notes) if notes else 0)
     collector = ErrorCollector()
     pipeline_logger = logging.getLogger("nmdc_metadata_suggestor_ai_tool.env_triad_recommendation")
     pipeline_logger.addHandler(collector)
@@ -76,9 +78,8 @@ def run_arm(
     try:
         output = get_env_triad_recommendation(
             llm_client=llm_client,
-            samples=samples,
             submission_object=submission_object,
-            study_context=study_context,
+            sample_set_object=sample_set_object,
             interface_names=[phyllosphere.INTERFACE],
             chunk_size=chunk_size,
         )
@@ -242,13 +243,13 @@ def main() -> None:
     if args.limit:
         samples = samples[: args.limit]
     sample_ids = [str(s["id"]) for s in samples]
-    submission_object = phyllosphere.submission_object_for(study)
     stripped = phyllosphere.strip_triad(samples)
 
     started = time.monotonic()
     retrieved = retrieve_supplements(phyllosphere.PUBLICATION_DOI)
     retrieval_elapsed = time.monotonic() - started
     supplement_messages = format_supplement_context(retrieved)
+    supplement_notes = "\n\n".join(supplement_messages) if supplement_messages else None
     references: dict[str, Reference] = {"nmdc": phyllosphere.nmdc_reference(samples)}
     references["supplement"], unmatched = phyllosphere.supplement_reference(retrieved.files, samples)
     if unmatched:
@@ -256,11 +257,12 @@ def main() -> None:
     remove_temp_files([f.saved_path for f in retrieved.files if f.saved_path])
 
     llm_client = LLMClient(access_provider=args.provider, model=args.model)
-    contexts = {"publication": [], "publication+supplements": supplement_messages}
+    arm_notes: dict[str, str | None] = {"publication": None, "publication+supplements": supplement_notes}
     outputs: dict[str, LLMOutput] = {}
     arms: dict[str, dict[str, Any]] = {}
-    for arm, context in contexts.items():
-        output, elapsed, errors = run_arm(arm, llm_client, submission_object, stripped, context, args.chunk_size)
+    for arm, notes in arm_notes.items():
+        inputs = phyllosphere.suggestor_inputs_for(study, stripped, notes=notes)
+        output, elapsed, errors = run_arm(arm, llm_client, inputs.submission, inputs.sample_set, args.chunk_size)
         outputs[arm] = output
         arms[arm] = {"elapsed_seconds": elapsed, "chunk_errors": errors, "coverage": coverage(output, sample_ids)}
 

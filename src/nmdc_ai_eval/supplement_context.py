@@ -1,9 +1,11 @@
 """Turn a supplement-retrieval result into LLM context messages.
 
-This builds the ``publication+supplements`` arm's ``study_context`` for
-``datasets/supplement-triad``. The suggestor's env triad pipeline takes context
-as plain strings and has no formatter of its own for supplements, so how they
-are presented is part of the eval's input, not the tool under test.
+This builds the ``publication+supplements`` arm's supplement text for
+``datasets/supplement-triad``, which joins the returned messages into
+``submission["study_form"]["notes"]`` (suggestor 1.4.0 removed the pipeline's
+``study_context`` parameter). The suggestor has no formatter of its own for
+supplements, so how they are presented is part of the eval's input, not the
+tool under test.
 
 The retriever hands back files in two shapes: text-like files (csv/tsv/txt)
 arrive inlined as ``text``, and everything else (xlsx/pdf/docx) is written to
