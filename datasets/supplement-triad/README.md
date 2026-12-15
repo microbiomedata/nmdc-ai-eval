@@ -12,16 +12,17 @@ supplements through Europe PMC; `41467_2023_36515_MOESM4_ESM.csv` is a per-sampl
 authors' own triad. Its award DOI yields a funding record with nothing to fetch.
 
 The case is defined in `phyllosphere.py`: the identifiers, a snapshot of the study and
-biosamples from the NMDC API (2026-09-11, in `data/`), the submission object the pipeline needs,
-and the two references. The eval depends on nothing from the suggestor beyond its public API on
-`main`. Full write-up and results: [docs/eval-phyllosphere-supplements.md](../../docs/eval-phyllosphere-supplements.md).
+biosamples from the NMDC API (2026-09-11, in `data/`), the submission and sample set objects the
+pipeline needs, and the two references. The eval depends on nothing from the suggestor beyond its
+public API. Full write-up and results:
+[docs/eval-phyllosphere-supplements.md](../../docs/eval-phyllosphere-supplements.md).
 
 ## Two arms, two references
 
 | Arm | Context the model sees |
 |---|---|
 | `publication` | study name and description, the Crossref abstract for the publication DOI (fetched by the pipeline's own submission path), and the biosample records with their triad removed |
-| `publication+supplements` | the same, plus `format_supplement_context(retrieve_supplements(doi))` (`nmdc_ai_eval.supplement_context`): an inventory of the kept files and the full text of the csv ones |
+| `publication+supplements` | the same, plus `format_supplement_context(retrieve_supplements(doi))` (`nmdc_ai_eval.supplement_context`) passed via `submission["study_form"]["notes"]`: an inventory of the kept files and the full text of the csv ones |
 
 | Reference | Source |
 |---|---|
