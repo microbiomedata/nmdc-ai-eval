@@ -87,20 +87,33 @@ def main() -> None:
     results = []
     token_usage = TokenUsage()
     for submission_id in submission_ids:
-        submission = api.fetch_submission(submission_id)
-        # Keep judge instances isolated: each submission gets a new model object
-        # and a prompt containing only that submission's context.
-        judge_model = llm.get_model(args.judge_model)
-        result = evaluate_submission(
-            submission_id=submission_id,
-            submission=submission,
-            suggestor_provider=suggestor_provider,
-            suggestor_model=args.suggestor_model,
-            judge_model=judge_model,
-            judge_model_name=args.judge_model,
-            rubric=rubric,
-            token_usage=token_usage,
-        )
+        try:
+            submission = api.fetch_submission(submission_id)
+            # Keep judge instances isolated: each submission gets a new model object
+            # and a prompt containing only that submission's context.
+            judge_model = llm.get_model(args.judge_model)
+            result = evaluate_submission(
+                submission_id=submission_id,
+                submission=submission,
+                suggestor_provider=suggestor_provider,
+                suggestor_model=args.suggestor_model,
+                judge_model=judge_model,
+                judge_model_name=args.judge_model,
+                rubric=rubric,
+                token_usage=token_usage,
+            )
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+            results.append(
+                {
+                    "submission_id": submission_id,
+                    "status": "error",
+                    "error": error,
+                }
+            )
+            print(f"  {submission_id}: ERROR: {error}", file=sys.stderr)
+            continue
+
         results.append(result)
         print(f"  {submission_id}: mean judge score {result['mean_score']}/4")
 
@@ -127,6 +140,13 @@ def main() -> None:
         encoding="utf-8",
     )
     print(f"Results written to {output_path}")
+    error_count = sum(result.get("status") == "error" for result in results)
+    if error_count:
+        print(
+            f"Completed with errors: {error_count} of {len(submission_ids)} submissions failed.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 
 if __name__ == "__main__":

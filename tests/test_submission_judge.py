@@ -922,3 +922,68 @@ def test_runner_creates_a_distinct_judge_model_for_each_submission(
         },
     }
     assert all("token_usage" not in result for result in run_result["results"])
+
+
+@pytest.mark.parametrize("failure_point", ["fetch", "evaluate"])
+def test_runner_records_submission_errors_and_continues(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_point: str,
+) -> None:
+    runner_path = Path(__file__).parents[1] / "datasets" / "llm-judge" / "run_eval.py"
+    spec = importlib.util.spec_from_file_location("llm-judge_runner-with-errors", runner_path)
+    assert spec is not None and spec.loader is not None
+    runner = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = runner
+    spec.loader.exec_module(runner)
+
+    submission_ids = ["first", "failed", "last"]
+
+    def fetch_submission(submission_id: str) -> dict[str, Any]:
+        if failure_point == "fetch" and submission_id == "failed":
+            raise TimeoutError("API timed out")
+        return {"metadata_submission": {"id": submission_id}}
+
+    def evaluate(**kwargs: Any) -> dict[str, Any]:
+        submission_id = kwargs["submission_id"]
+        if failure_point == "evaluate" and submission_id == "failed":
+            raise ValueError("invalid judge response")
+        return {"submission_id": submission_id, "mean_score": 4}
+
+    api = MagicMock()
+    api.fetch_submission.side_effect = fetch_submission
+    monkeypatch.setattr(runner, "load_dotenv", lambda: None)
+    monkeypatch.setattr(runner, "load_submission_ids", lambda _path: submission_ids)
+    monkeypatch.setattr(runner, "load_rubric", lambda _path: RUBRIC)
+    monkeypatch.setattr(runner, "SubmissionApiClient", lambda **_kwargs: api)
+    monkeypatch.setattr(runner, "evaluate_submission", evaluate)
+    monkeypatch.setattr(runner.llm, "get_model", MagicMock(return_value=object()))
+    monkeypatch.setenv("REFRESH_TOKEN", "test-refresh-token")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_eval.py",
+            "--suggestor-provider",
+            "pnnl",
+            "--output-dir",
+            str(tmp_path),
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        runner.main()
+
+    assert exc_info.value.code == 1
+    result_files = list((tmp_path / "00").glob("results-*.json"))
+    assert len(result_files) == 1
+    run_result = json.loads(result_files[0].read_text(encoding="utf-8"))
+    results = run_result["results"]
+    assert [result["submission_id"] for result in results] == submission_ids
+    assert results[0]["mean_score"] == 4
+    assert results[1] == {
+        "submission_id": "failed",
+        "status": "error",
+        "error": ("TimeoutError: API timed out" if failure_point == "fetch" else "ValueError: invalid judge response"),
+    }
+    assert results[2]["mean_score"] == 4

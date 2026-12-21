@@ -40,4 +40,4 @@ Timestamped JSON files are written to `pipeline-results/00/` by default. Choose 
 }
 ```
 
-The mean is calculated from non-null metric scores; completeness is null for abstentions and excluded from the mean. Raw submission documents are not included in the output. Run-level input and output token totals are recorded separately for the suggestor and judge; a total is null if any call does not report usage.
+The mean is calculated from non-null metric scores; completeness is null for abstentions and excluded from the mean. Raw submission documents are not included in the output. If a submission fails, its result entry contains `status: "error"` and an `error` message; the runner continues with the remaining submissions, writes all results, and exits with a non-zero status if any failed. Run-level input and output token totals are recorded separately for the suggestor and judge; a total is null if any call does not report usage.
