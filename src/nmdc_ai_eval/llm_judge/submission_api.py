@@ -123,7 +123,7 @@ class SubmissionApiClient:
         return self.refresh_access_token()
 
     def fetch_submission(self, submission_id: str) -> dict[str, Any]:
-        """Fetch a submission and normalize direct API responses for the suggestor."""
+        """Fetch a direct-shape API response and normalize it for the suggestor."""
         access_token = self._get_access_token()
         url = f"{self.base_url}/api/metadata_submission/{quote(submission_id, safe='')}"
         submission = self._request_json(
@@ -131,9 +131,6 @@ class SubmissionApiClient:
             url,
             headers={"Authorization": f"Bearer {access_token}"},
         )
-        if isinstance(submission.get("metadata_submission"), dict):
-            return submission
-
         study_form = submission.get("study_form")
         if not isinstance(study_form, dict):
             self._raise_invalid_submission(submission)
@@ -210,12 +207,12 @@ class SubmissionApiClient:
                 sample_data.setdefault(package, []).extend(records)
 
     def _raise_invalid_submission(self, submission: dict[str, Any]) -> NoReturn:
-        """Raise a useful error when the API response has neither supported shape."""
+        """Raise an error when the API response has no dictionary-valued study form."""
         if self.debug:
             response_keys = ", ".join(sorted(submission))
             print(
                 "[debug] API response is missing a dictionary-valued "
-                f"'metadata_submission' field; top-level keys: {response_keys or '(none)'}.",
+                f"'study_form' field; top-level keys: {response_keys or '(none)'}.",
                 file=sys.stderr,
             )
-        raise ValueError("NMDC API response did not contain a metadata_submission object.")
+        raise ValueError("NMDC API response did not contain a study_form object.")

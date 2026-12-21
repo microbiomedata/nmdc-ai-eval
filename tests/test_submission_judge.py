@@ -141,13 +141,22 @@ def test_fetch_submission_exchanges_refresh_token_then_uses_access_token() -> No
         "nmdc_ai_eval.llm_judge.submission_api.requests.request",
         side_effect=[
             _response({"access_token": "access-token"}),
-            _response({"id": "nmdc:sub-1", "metadata_submission": {}}),
+            _response({"id": "nmdc:sub-1", "study_form": {}, "sample_sets": []}),
         ],
     ) as mocked_request:
         api = SubmissionApiClient("https://data.example.org/", "refresh-token")
         submission = api.fetch_submission("nmdc:sub-1")
 
-    assert submission == {"id": "nmdc:sub-1", "metadata_submission": {}}
+    assert submission == {
+        "id": "nmdc:sub-1",
+        "study_form": {},
+        "sample_sets": [],
+        "metadata_submission": {
+            "studyForm": {},
+            "multiOmicsForm": {},
+            "packageName": [],
+        },
+    }
     refresh_request, fetch_request = mocked_request.call_args_list
     assert refresh_request.args == ("POST", "https://data.example.org/auth/refresh")
     assert refresh_request.kwargs["json"] == {"refresh_token": "refresh-token"}
@@ -257,13 +266,16 @@ def test_api_client_rejects_refresh_response_without_access_token() -> None:
             api.fetch_submission("submission-1")
 
 
-def test_api_client_rejects_submission_without_metadata_document() -> None:
+def test_api_client_rejects_submission_without_study_form() -> None:
     with patch(
         "nmdc_ai_eval.llm_judge.submission_api.requests.request",
-        side_effect=[_response({"access_token": "access-token"}), _response({"id": "submission-1"})],
+        side_effect=[
+            _response({"access_token": "access-token"}),
+            _response({"id": "submission-1", "metadata_submission": {}}),
+        ],
     ):
         api = SubmissionApiClient("https://data.example.org", "refresh-token")
-        with pytest.raises(ValueError, match="metadata_submission object"):
+        with pytest.raises(ValueError, match="study_form object"):
             api.fetch_submission("submission-1")
 
 
@@ -303,11 +315,12 @@ def test_api_client_debug_logs_response_shape_on_invalid_submission(
         ],
     ):
         api = SubmissionApiClient("https://data.example.org", "refresh-token", debug=True)
-        with pytest.raises(ValueError, match="metadata_submission object"):
+        with pytest.raises(ValueError, match="study_form object"):
             api.fetch_submission("submission-1")
 
     output = capsys.readouterr().err
     assert '"error": "not found"' in output
+    assert "missing a dictionary-valued 'study_form' field" in output
     assert "top-level keys: error, id" in output
 
 
@@ -316,8 +329,8 @@ def test_api_client_reuses_access_token_until_near_expiry() -> None:
         "nmdc_ai_eval.llm_judge.submission_api.requests.request",
         side_effect=[
             _response({"access_token": "access-token"}),
-            _response({"id": "first", "metadata_submission": {}}),
-            _response({"id": "second", "metadata_submission": {}}),
+            _response({"id": "first", "study_form": {}}),
+            _response({"id": "second", "study_form": {}}),
         ],
     ) as mocked_request:
         api = SubmissionApiClient("https://data.example.org", "refresh-token")
@@ -337,9 +350,9 @@ def test_api_client_refreshes_access_token_before_expiry() -> None:
             "nmdc_ai_eval.llm_judge.submission_api.requests.request",
             side_effect=[
                 _response({"access_token": "first-token"}),
-                _response({"id": "first", "metadata_submission": {}}),
+                _response({"id": "first", "study_form": {}}),
                 _response({"access_token": "second-token"}),
-                _response({"id": "second", "metadata_submission": {}}),
+                _response({"id": "second", "study_form": {}}),
             ],
         ) as mocked_request,
         patch.object(
