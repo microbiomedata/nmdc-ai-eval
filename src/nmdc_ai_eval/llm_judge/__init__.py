@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Callable
 
 from nmdc_metadata_suggestor_ai_tool.env_triad_recommendation import (
     get_env_triad_recommendation,
@@ -26,6 +26,87 @@ from nmdc_ai_eval.llm_judge.submission_api import SubmissionApiClient
 
 JUDGE_MAX_OUTPUT_TOKENS = 100_000
 
+
+class TokenUsage:
+    """Accumulate run-level input and output token totals by model role."""
+
+    def __init__(self) -> None:
+        self._totals: dict[str, dict[str, int | None]] = {
+            role: {"input_tokens": 0, "output_tokens": 0} for role in ("suggestor", "judge")
+        }
+
+    def record(self, role: str, input_tokens: Any, output_tokens: Any) -> None:
+        """Add one call's counts, marking a total unknown if that call omits it."""
+        for name, value in (("input_tokens", input_tokens), ("output_tokens", output_tokens)):
+            count = _token_count(value)
+            current = self._totals[role][name]
+            self._totals[role][name] = current + count if count is not None and current is not None else None
+
+    def as_dict(self) -> dict[str, dict[str, int | None]]:
+        return {role: totals.copy() for role, totals in self._totals.items()}
+
+
+def _token_count(value: Any) -> int | None:
+    """Return an integer token count, excluding booleans and unknown values."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _record_provider_usage(response: Any, usage: TokenUsage) -> None:
+    """Record token counts from OpenAI-compatible or Google Gen AI responses."""
+    provider_usage = getattr(response, "usage", None)
+    if provider_usage is not None:
+        usage.record(
+            "suggestor",
+            getattr(provider_usage, "input_tokens", None),
+            getattr(provider_usage, "output_tokens", None),
+        )
+        return
+
+    provider_usage = getattr(response, "usage_metadata", None)
+    usage.record(
+        "suggestor",
+        getattr(provider_usage, "prompt_token_count", None),
+        getattr(provider_usage, "candidates_token_count", None),
+    )
+
+
+class _UsageTrackingCall:
+    """Capture usage from a provider call without modifying its response."""
+
+    def __init__(self, call: Callable[..., Any], usage: TokenUsage) -> None:
+        self._call = call
+        self._usage = usage
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        response = self._call(*args, **kwargs)
+        _record_provider_usage(response, self._usage)
+        return response
+
+
+class _UsageTrackingProxy:
+    """Proxy one provider endpoint and intercept its model-generation method."""
+
+    def __init__(
+        self,
+        target: Any,
+        usage: TokenUsage,
+        endpoint: str | None,
+        method: str,
+    ) -> None:
+        self._target = target
+        self._usage = usage
+        self._endpoint = endpoint
+        self._method = method
+
+    def __getattr__(self, name: str) -> Any:
+        value = getattr(self._target, name)
+        if name == self._endpoint:
+            return _UsageTrackingProxy(value, self._usage, None, self._method)
+        if self._endpoint is None and name == self._method:
+            return _UsageTrackingCall(value, self._usage)
+        return value
+
+
 __all__ = [
     "SubmissionApiClient",
     "build_judge_json_schema",
@@ -35,6 +116,7 @@ __all__ = [
     "load_submission_ids",
     "parse_judge_response",
     "resolve_suggestor_provider",
+    "TokenUsage",
 ]
 
 
@@ -165,18 +247,30 @@ def _run_package_suggestor(
 def _run_suggestor(
     submission: dict[str, Any],
     suggestor: LLMClient,
+    usage: TokenUsage | None = None,
 ) -> Any:
-    """Run the production pipeline for each package in the submission."""
-    packages: list[str | None] = []
-    packages.extend(_submission_packages(submission))
-    if not packages:
-        packages.append(None)
-    suggestions = [_run_package_suggestor(submission, suggestor, package) for package in packages]
+    """Run suggestor calls, optionally capturing provider token usage."""
+    original_client = suggestor.client
+    if usage is not None:
+        if suggestor.access_provider == "gcp":
+            endpoint, method = "models", "generate_content"
+        else:
+            endpoint, method = "responses", "parse"
+        suggestor.client = _UsageTrackingProxy(original_client, usage, endpoint, method)
+    try:
+        packages: list[str | None] = []
+        packages.extend(_submission_packages(submission))
+        if not packages:
+            packages.append(None)
+        suggestions = [_run_package_suggestor(submission, suggestor, package) for package in packages]
 
-    primary = suggestions[0]
-    for additional in suggestions[1:]:
-        primary.metadata_fields.extend(additional.metadata_fields)
-    return primary
+        primary = suggestions[0]
+        for additional in suggestions[1:]:
+            primary.metadata_fields.extend(additional.metadata_fields)
+        return primary
+    finally:
+        if usage is not None:
+            suggestor.client = original_client
 
 
 def _build_judge_input(
@@ -216,10 +310,11 @@ def evaluate_submission(
     judge_model: Any,
     judge_model_name: str,
     rubric: dict[str, Any],
+    token_usage: TokenUsage | None = None,
 ) -> dict[str, Any]:
     """Run the suggestor, judge each result, and return a serializable report."""
     suggestor = _create_suggestor_client(suggestor_provider, suggestor_model)
-    suggestion = _run_suggestor(submission, suggestor)
+    suggestion = _run_suggestor(submission, suggestor, token_usage)
     suggestion_data = suggestion.model_dump(mode="json")
     suggestions = suggestion_data.get("metadata_fields")
     if not isinstance(suggestions, list):
@@ -234,7 +329,16 @@ def evaluate_submission(
     if getattr(judge_model, "supports_schema", False) is True:
         prompt_kwargs["schema"] = JudgeOutput
     response = judge_model.prompt(judge_input, **prompt_kwargs)
-    judged = parse_judge_response(response.text(), rubric, expected_suggestions=suggestions)
+    response_text = response.text()
+    judged = parse_judge_response(response_text, rubric, expected_suggestions=suggestions)
+    if token_usage is not None:
+        usage_reader = getattr(response, "usage", None)
+        response_usage = usage_reader() if callable(usage_reader) else None
+        token_usage.record(
+            "judge",
+            getattr(response_usage, "input", None),
+            getattr(response_usage, "output", None),
+        )
 
     return {
         "submission_id": submission_id,

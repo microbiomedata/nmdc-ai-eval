@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 
 from nmdc_ai_eval.llm_judge import (
     SubmissionApiClient,
+    TokenUsage,
     evaluate_submission,
     load_rubric,
     load_submission_ids,
@@ -84,6 +85,7 @@ def main() -> None:
         f"(suggestor: {suggestor_provider}/{suggestor_model_label}; judge: {args.judge_model})"
     )
     results = []
+    token_usage = TokenUsage()
     for submission_id in submission_ids:
         submission = api.fetch_submission(submission_id)
         # Keep judge instances isolated: each submission gets a new model object
@@ -97,6 +99,7 @@ def main() -> None:
             judge_model=judge_model,
             judge_model_name=args.judge_model,
             rubric=rubric,
+            token_usage=token_usage,
         )
         results.append(result)
         print(f"  {submission_id}: mean judge score {result['mean_score']}/4")
@@ -114,6 +117,7 @@ def main() -> None:
                 "suggestor_model": args.suggestor_model,
                 "judge_model": args.judge_model,
                 "rubric": rubric,
+                "token_usage": token_usage.as_dict(),
                 "results": results,
             },
             ensure_ascii=False,

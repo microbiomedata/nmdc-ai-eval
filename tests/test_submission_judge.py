@@ -14,6 +14,7 @@ import requests
 
 from nmdc_ai_eval.llm_judge import (
     SubmissionApiClient,
+    TokenUsage,
     _submission_sample_records,
     build_judge_json_schema,
     build_judge_system_prompt,
@@ -687,18 +688,32 @@ def test_cborg_client_uses_repository_api_key_name(
 def test_evaluate_submission_runs_production_pipeline_and_judge(supports_schema: bool) -> None:
     suggestion_data = {"metadata_fields": [{"field_name": "env_medium", "value": "soil"}]}
     pipeline_output = SimpleNamespace(model_dump=lambda mode: suggestion_data)
-    judge_response = SimpleNamespace(text=lambda: json.dumps(_judge_payload(_judge_suggestion(completeness=3))))
+    suggestor_response = SimpleNamespace(usage=SimpleNamespace(input_tokens=10, output_tokens=4))
+    provider_client = SimpleNamespace(responses=SimpleNamespace(parse=MagicMock(return_value=suggestor_response)))
+    judge_response = SimpleNamespace(
+        text=lambda: json.dumps(_judge_payload(_judge_suggestion(completeness=3))),
+        usage=lambda: SimpleNamespace(input=20, output=5),
+    )
     judge_model = MagicMock()
     judge_model.supports_schema = supports_schema
     judge_model.prompt.return_value = judge_response
-    suggestor_client = SimpleNamespace(access_provider="pnnl", model="test-model")
+    suggestor_client = SimpleNamespace(
+        access_provider="pnnl",
+        model="test-model",
+        client=provider_client,
+    )
     client_type = MagicMock(return_value=suggestor_client)
     submission = {"metadata_submission": {"studyForm": {"studyName": "Test"}}}
+    token_usage = TokenUsage()
+
+    def run_pipeline(**kwargs: Any) -> Any:
+        kwargs["llm_client"].client.responses.parse()
+        return pipeline_output
 
     with (
         patch(
             "nmdc_ai_eval.llm_judge.run_recommendation_pipeline",
-            return_value=pipeline_output,
+            side_effect=run_pipeline,
         ) as pipeline,
         patch("nmdc_ai_eval.llm_judge.LLMClient", client_type),
     ):
@@ -710,6 +725,7 @@ def test_evaluate_submission_runs_production_pipeline_and_judge(supports_schema:
             judge_model=judge_model,
             judge_model_name="gpt-4o-mini",
             rubric=RUBRIC,
+            token_usage=token_usage,
         )
 
     client_type.assert_called_once_with(access_provider="pnnl", model="test-model")
@@ -733,12 +749,84 @@ def test_evaluate_submission_runs_production_pipeline_and_judge(supports_schema:
     assert result["summary"] == "The suggestion is well supported. No major failure pattern was identified."
     assert result["suggestor_provider"] == "pnnl"
     assert result["suggestor_model"] == "test-model"
+    assert result["suggestor_response"] == suggestion_data
+    assert "token_usage" not in result
+    assert token_usage.as_dict() == {
+        "suggestor": {
+            "input_tokens": 10,
+            "output_tokens": 4,
+        },
+        "judge": {
+            "input_tokens": 20,
+            "output_tokens": 5,
+        },
+    }
     judge_model.prompt.assert_called_once()
     assert judge_model.prompt.call_args.kwargs["max_tokens"] == 100_000
     if supports_schema:
         assert judge_model.prompt.call_args.kwargs["schema"] is JudgeOutput
     else:
         assert "schema" not in judge_model.prompt.call_args.kwargs
+
+
+@pytest.mark.parametrize(
+    ("provider", "endpoint", "method", "response_usage"),
+    [
+        ("pnnl", "responses", "parse", SimpleNamespace(input_tokens=11, output_tokens=7)),
+        ("cborg", "responses", "parse", SimpleNamespace(input_tokens=13, output_tokens=9)),
+        ("gcp", "models", "generate_content", SimpleNamespace(prompt_token_count=17, candidates_token_count=6)),
+    ],
+)
+def test_suggestor_usage_is_captured_separately_from_suggestor_output(
+    provider: str,
+    endpoint: str,
+    method: str,
+    response_usage: SimpleNamespace,
+) -> None:
+    from nmdc_ai_eval.llm_judge import _run_suggestor
+
+    suggestion_data = {"metadata_fields": [{"field_name": "env_medium", "value": "soil"}]}
+    pipeline_output = SimpleNamespace(model_dump=lambda mode: suggestion_data, metadata_fields=[])
+    provider_response = SimpleNamespace(
+        usage=response_usage if endpoint == "responses" else None,
+        usage_metadata=response_usage if endpoint == "models" else None,
+    )
+    generation_call = MagicMock(return_value=provider_response)
+    provider_endpoint = SimpleNamespace(**{method: generation_call})
+    provider_client = SimpleNamespace(**{endpoint: provider_endpoint})
+    suggestor = SimpleNamespace(access_provider=provider, client=provider_client)
+
+    def run_pipeline(**kwargs: Any) -> Any:
+        getattr(getattr(kwargs["llm_client"].client, endpoint), method)()
+        return pipeline_output
+
+    with patch("nmdc_ai_eval.llm_judge.run_recommendation_pipeline", side_effect=run_pipeline):
+        usage = TokenUsage()
+        output = _run_suggestor(
+            {"metadata_submission": {"packageName": []}},
+            suggestor,
+            usage,
+        )
+
+    assert output is pipeline_output
+    assert output.model_dump(mode="json") == suggestion_data
+    assert usage.as_dict()["suggestor"] == {
+        "input_tokens": response_usage.input_tokens if endpoint == "responses" else response_usage.prompt_token_count,
+        "output_tokens": (
+            response_usage.output_tokens if endpoint == "responses" else response_usage.candidates_token_count
+        ),
+    }
+    assert suggestor.client is provider_client
+
+
+def test_token_usage_is_unknown_when_any_call_does_not_report_counts() -> None:
+    usage = TokenUsage()
+    usage.record("suggestor", 10, 4)
+    usage.record("suggestor", None, None)
+    assert usage.as_dict() == {
+        "suggestor": {"input_tokens": None, "output_tokens": None},
+        "judge": {"input_tokens": 0, "output_tokens": 0},
+    }
 
 
 @pytest.mark.parametrize(
@@ -768,12 +856,18 @@ def test_runner_creates_a_distinct_judge_model_for_each_submission(
         {"metadata_submission": {"id": "first"}},
         {"metadata_submission": {"id": "second"}},
     ]
-    evaluate = MagicMock(
-        side_effect=[
-            {"submission_id": "first", "mean_score": 4},
-            {"submission_id": "second", "mean_score": 3},
-        ]
-    )
+
+    def evaluate_with_usage(**kwargs: Any) -> dict[str, Any]:
+        token_usage = kwargs["token_usage"]
+        if kwargs["submission_id"] == "first":
+            token_usage.record("suggestor", 100, 8)
+            token_usage.record("judge", 50, 4)
+            return {"submission_id": "first", "mean_score": 4}
+        token_usage.record("suggestor", 70, 5)
+        token_usage.record("judge", 60, 3)
+        return {"submission_id": "second", "mean_score": 3}
+
+    evaluate = MagicMock(side_effect=evaluate_with_usage)
     monkeypatch.setattr(runner, "load_dotenv", lambda: None)
     monkeypatch.setattr(runner, "load_submission_ids", lambda _path: ["first", "second"])
     monkeypatch.setattr(runner, "load_rubric", lambda _path: RUBRIC)
@@ -804,5 +898,18 @@ def test_runner_creates_a_distinct_judge_model_for_each_submission(
     assert evaluate.call_args_list[1].kwargs["judge_model"] is second_judge
     assert evaluate.call_args_list[0].kwargs["suggestor_provider"] == "pnnl"
     assert evaluate.call_args_list[0].kwargs["suggestor_model"] is None
+    assert evaluate.call_args_list[0].kwargs["token_usage"] is evaluate.call_args_list[1].kwargs["token_usage"]
     result_files = list((tmp_path / expected_version).glob("results-*.json"))
     assert len(result_files) == 1
+    run_result = json.loads(result_files[0].read_text(encoding="utf-8"))
+    assert run_result["token_usage"] == {
+        "suggestor": {
+            "input_tokens": 170,
+            "output_tokens": 13,
+        },
+        "judge": {
+            "input_tokens": 110,
+            "output_tokens": 7,
+        },
+    }
+    assert all("token_usage" not in result for result in run_result["results"])
