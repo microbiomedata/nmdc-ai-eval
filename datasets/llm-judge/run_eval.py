@@ -25,6 +25,7 @@ HERE = Path(__file__).parent
 
 
 def main() -> None:
+    """Evaluate the batch and write per-submission results and run-level metrics."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ids-file", type=Path, default=HERE / "submission-ids.txt")
     parser.add_argument("--rubric-file", type=Path, default=HERE / "judge-rubric.yaml")

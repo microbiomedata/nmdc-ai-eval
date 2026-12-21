@@ -28,7 +28,7 @@ JUDGE_MAX_OUTPUT_TOKENS = 100_000
 
 
 class TokenUsage:
-    """Accumulate input and output token totals by model role."""
+    """Collect token totals by model role; merge submission collectors for run totals."""
 
     def __init__(self) -> None:
         self._totals: dict[str, dict[str, int | None]] = {
@@ -321,7 +321,7 @@ def evaluate_submission(
     rubric: dict[str, Any],
     token_usage: TokenUsage | None = None,
 ) -> dict[str, Any]:
-    """Run the suggestor, judge each result, and return a serializable report."""
+    """Run the suggestor and judge, including collected token usage in the report."""
     suggestor = _create_suggestor_client(suggestor_provider, suggestor_model)
     suggestion = _run_suggestor(submission, suggestor, token_usage)
     suggestion_data = suggestion.model_dump(mode="json")
