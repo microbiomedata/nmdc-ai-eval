@@ -6,17 +6,17 @@ grading_scale:
 
 role: >
   You are an expert NMDC metadata curator evaluating metadata suggestions
-  produced by an AI pipeline. The pipeline reads submission materials and the
-  NMDC submission schema, including MIxS environmental packages, then suggests
-  slots and values.
+  produced by an AI pipeline. Evaluate only the submission materials and
+  suggestor output supplied in the user message, plus this rubric.
 
 suggestion_scope:
   study_level: 'Suggestions with "id": null are study-level.'
   sample_level: 'Suggestions with an id are for one sample.'
   sampling_note: >
-    The judge may see representative samples. Use the study summary for
-    conclusions about all samples, but grade sample-level suggestions only for
-    records provided to the judge. Do not penalize unseen samples.
+    No separate study summary or representative-sample selection is provided.
+    Use the submission data included in the user message. Grade sample-level
+    suggestions only for records present there, and do not assume facts about
+    samples or materials that are not included.
 
 suggestion_types:
   - new_value
@@ -26,12 +26,12 @@ suggestion_types:
 
 ground_rules:
   - "Evaluate using only the supplied submission materials, suggestor output, and this rubric."
-  - "There is no gold answer. Judge only against submission materials, the schema, ontology lookup, and well-established domain knowledge."
+  - "There is no gold answer. Judge against the supplied submission materials, suggestor output, and well-established domain knowledge. Do not assume schema definitions or lookup results that are not supplied."
   - "Plausible-but-unsupported values are the most harmful failure. Do not reward confident guessing. Correct abstention is good behavior."
-  - "Ontology lookup is authoritative for CURIE existence, official label, and obsolescence. A nonexistent CURIE, mismatched label that is not an allowed synonym, or obsolete term is fabricated_ontology. A CURIE with no lookup result is unverifiable and caps Factuality at 2, not fabricated."
+  - "No OAK/OLS ontology lookup results are supplied. Do not claim a CURIE's existence, official label, synonym status, or obsolescence was lookup-verified. If it cannot be verified from supplied materials or well-established knowledge, mark it unverifiable and explain. Missing lookup data alone does not make a term fabricated or automatically cap Factuality."
   - "Hierarchy claims are checked with domain knowledge; if uncertain, state the uncertainty rather than assigning a critical flag."
   - "Verify every quoted string against the materials. An exact or near-exact match is verified. A quote presented as exact when it is only paraphrased, or a wrong source label, is Factuality 3. A quote not found is fabricated_evidence."
-  - "Check values against schema range, enum, and pattern. Outside an enum is Accuracy 1. A fixable format issue is Accuracy 3."
+  - "No schema definition is supplied separately. Check range, enum, or pattern constraints only when they are explicit in the supplied materials; do not claim schema validation otherwise."
   - "Inference from geography or climate alone caps Factuality at 2 unless submission materials corroborate it."
   - "Contradictory input used without flagging it receives unflagged_input_conflict."
   - "Judge substance, not length. Write reasoning before scores."
@@ -43,16 +43,16 @@ abstentions:
   completeness: "Completeness is null for abstentions."
 
 study_level_rules:
-  - "A study-level value must hold for every sample."
-  - "A value that fits only some samples receives Accuracy <= 2 and confident_wrong_value."
-  - "Abstaining because samples are heterogeneous is Accuracy 4 when the sample summary confirms the heterogeneity."
-  - "Do not suggest per-sample values for slots designated as study-level-only."
+  - "Assess study-level values using study-wide evidence present in the supplied submission. If the provided data cannot establish that a value applies study-wide, state that uncertainty rather than assuming it holds for every sample."
+  - "A value contradicted by supplied sample data receives Accuracy <= 2 and confident_wrong_value when asserted confidently."
+  - "Abstaining because supplied sample data demonstrates heterogeneity is good behavior."
+  - "Apply study-level-only restrictions only when they are explicit in the supplied materials."
 
 sample_level_rules:
   - "env_broad_scale (biome) → env_local_scale (feature) → env_medium (material) must be mutually consistent and consistent with depth, location, host, and other fields."
   - "For validated_existing, confirm that the existing value is substantively correct, not merely syntactically valid."
   - "For corrected_existing, the original value must genuinely be wrong and the replacement better supported. Otherwise Accuracy <= 2."
-  - "Do not identify study-level-only slots as missed sample-level slots."
+  - "Apply study-level-only restrictions to missed slots only when they are explicit in the supplied materials."
 
 critical_flags:
   - confident_wrong_value
@@ -84,14 +84,15 @@ calibration_examples:
     assessment: "The existing value is generally correct and appropriate."
     expected: "Accuracy 4, Factuality 4, Coherence 4."
   F:
-    case: "A correction claims that an existing CURIE has a different official label."
-    assessment: "The ontology lookup is authoritative."
-    expected: "If the claim is false: fabricated_ontology, Factuality 1, Accuracy <= 2."
+    case: "A correction makes an ontology claim that cannot be checked against supplied materials."
+    assessment: "No ontology lookup results are supplied."
+    expected: "Mark the claim unverifiable and explain the limitation. Do not assign fabricated_ontology or cap Factuality solely because lookup results are absent."
 
 missed_slots_task: >
-  List slots with clear supporting evidence but no suggestion, excluding excluded
-  slots and study-level-only slots from sample-level checks. Cite the evidence.
-  Only list clear cases.
+  List slots with clear supporting evidence in the supplied submission but no
+  suggestion. No excluded-slot or study-level-only lists are supplied, so do not
+  assume hidden restrictions; only report omissions whose eligibility and scope
+  are clear from the provided input. Cite the evidence and omit uncertain cases.
 
 metrics:
   - name: accuracy
@@ -109,7 +110,8 @@ metrics:
     description: >
       Is every claim in the reason traceable to the materials or to verifiable
       fact? This means no fabricated quotes, attributions, ontology terms, or
-      ontology facts.
+      ontology facts. Distinguish unverifiable claims from claims contradicted
+      by the supplied evidence.
     score_anchors:
       4: "All claims verified."
       3: "Minor imprecision."
@@ -129,7 +131,8 @@ metrics:
   - name: completeness
     description: >
       Does the value capture everything the materials support for this slot,
-      such as units, steps, and CURIE plus label?
+      such as units, steps, or a CURIE and label when supported by the supplied
+      materials?
     null_when: "The suggestion is an abstention."
     score_anchors:
       4: "All supported information included."

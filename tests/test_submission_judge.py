@@ -389,6 +389,12 @@ def test_checked_in_expert_rubric_is_valid() -> None:
     assert set(rubric["grading_scale"]) == {1, 2, 3, 4}
     assert rubric["metrics"][3]["null_when"] == "The suggestion is an abstention."
     assert "supplied submission materials, suggestor output, and this rubric" in rubric["ground_rules"][0]
+    ground_rules = " ".join(rubric["ground_rules"])
+    assert "No OAK/OLS ontology lookup results are supplied" in ground_rules
+    assert "No schema definition is supplied separately" in ground_rules
+    assert "automatically cap Factuality" in ground_rules
+    assert "No separate study summary" in rubric["suggestion_scope"]["sampling_note"]
+    assert "No excluded-slot or study-level-only lists are supplied" in rubric["missed_slots_task"]
     assert "You are an expert NMDC metadata curator" in prompt
     assert "supplied submission materials, suggestor output, and this rubric" in prompt
 
