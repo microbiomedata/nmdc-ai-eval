@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
+import yaml
 
 from nmdc_ai_eval.llm_judge import (
     SubmissionApiClient,
@@ -396,7 +397,8 @@ def test_checked_in_expert_rubric_is_valid() -> None:
     assert "No separate study summary" in rubric["suggestion_scope"]["sampling_note"]
     assert "No excluded-slot or study-level-only lists are supplied" in rubric["missed_slots_task"]
     assert "You are an expert NMDC metadata curator" in prompt
-    assert "supplied submission materials, suggestor output, and this rubric" in prompt
+    assert prompt.startswith("Grade the suggestor output in the user message using the rubric below:\n\n")
+    assert yaml.safe_load(prompt.partition("\n\n")[2]) == rubric
 
 
 def test_load_rubric_rejects_missing_score_anchor(tmp_path) -> None:
@@ -607,7 +609,8 @@ def test_parse_judge_response_rejects_noncontract_responses(judge_text: str) -> 
 
 def test_judge_prompt_uses_pi_output_contract_and_configured_rubric() -> None:
     prompt = build_judge_system_prompt(RUBRIC)
-    assert '"name": "accuracy"' in prompt
+    assert prompt.startswith("Grade the suggestor output in the user message using the rubric below:\n\n")
+    assert "name: accuracy" in prompt
     assert "completeness" in prompt
     assert "Include suggestion_scores as one entry per suggestion" not in prompt
     assert build_judge_json_schema(RUBRIC) == JudgeOutput.model_json_schema()

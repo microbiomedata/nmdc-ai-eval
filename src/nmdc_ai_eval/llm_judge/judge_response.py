@@ -59,9 +59,15 @@ def _validate_rubric_metrics(rubric: dict[str, Any]) -> None:
 
 
 def build_judge_system_prompt(rubric: dict[str, Any]) -> str:
-    """Serialize the configured rubric as the judge's system prompt."""
+    """Render the configured rubric as readable YAML for the judge."""
     _validate_rubric_metrics(rubric)
-    return json.dumps(rubric, ensure_ascii=False, indent=2)
+    rubric_yaml = yaml.safe_dump(
+        rubric,
+        allow_unicode=True,
+        default_flow_style=False,
+        sort_keys=False,
+    )
+    return f"Grade the suggestor output in the user message using the rubric below:\n\n{rubric_yaml}"
 
 
 def build_judge_json_schema(rubric: dict[str, Any]) -> dict[str, Any]:
