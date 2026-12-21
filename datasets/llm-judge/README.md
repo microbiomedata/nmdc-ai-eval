@@ -36,8 +36,13 @@ Timestamped JSON files are written to `pipeline-results/00/` by default. Choose 
   "submission_id": "submission-id-1",
   "suggestor_response": {},
   "suggestions": [],
-  "mean_score": 3.5
+  "mean_score": 3.5,
+  "token_usage": {
+    "suggestor": {"input_tokens": 1200, "output_tokens": 180},
+    "judge": {"input_tokens": 2100, "output_tokens": 240}
+  },
+  "duration_ms": 18400
 }
 ```
 
-The mean is calculated from non-null metric scores; completeness is null for abstentions and excluded from the mean. Raw submission documents are not included in the output. If a submission fails, its result entry contains `status: "error"` and an `error` message; the runner continues with the remaining submissions, writes all results, and exits with a non-zero status if any failed. Run-level input and output token totals are recorded separately for the suggestor and judge; a total is null if any call does not report usage.
+The mean is calculated from non-null metric scores; completeness is null for abstentions and excluded from the mean. Raw submission documents are not included in the output. Each result includes `token_usage` split between suggestor and judge, plus `duration_ms` for fetching and evaluating that submission. If a submission fails, its result entry also contains `status: "error"` and an `error` message; the runner continues with the remaining submissions, writes all results, and exits with a non-zero status if any failed. Top-level `token_usage` contains run totals, and top-level `duration_ms` is the elapsed batch time. A token count is null if a call's usage is unavailable.

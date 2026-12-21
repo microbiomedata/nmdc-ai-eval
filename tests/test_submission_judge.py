@@ -759,7 +759,10 @@ def test_evaluate_submission_runs_production_pipeline_and_judge(supports_schema:
     assert result["suggestor_provider"] == "pnnl"
     assert result["suggestor_model"] == "test-model"
     assert result["suggestor_response"] == suggestion_data
-    assert "token_usage" not in result
+    assert result["token_usage"] == {
+        "suggestor": {"input_tokens": 10, "output_tokens": 4},
+        "judge": {"input_tokens": 20, "output_tokens": 5},
+    }
     assert token_usage.as_dict() == {
         "suggestor": {
             "input_tokens": 10,
@@ -776,6 +779,39 @@ def test_evaluate_submission_runs_production_pipeline_and_judge(supports_schema:
         assert judge_model.prompt.call_args.kwargs["schema"] is JudgeOutput
     else:
         assert "schema" not in judge_model.prompt.call_args.kwargs
+
+
+def test_evaluate_submission_keeps_judge_usage_when_output_validation_fails() -> None:
+    suggestion_data = {"metadata_fields": [{"field_name": "env_medium", "value": "soil"}]}
+    suggestion = SimpleNamespace(model_dump=lambda mode: suggestion_data)
+    suggestor = SimpleNamespace(access_provider="pnnl", model="test-model")
+    invalid_payload = _judge_payload()
+    invalid_payload["suggestions"][0]["critical_flags"] = ["not_a_real_flag"]
+    response = SimpleNamespace(
+        text=lambda: json.dumps(invalid_payload),
+        usage=lambda: SimpleNamespace(input=20, output=5),
+    )
+    judge_model = MagicMock()
+    judge_model.prompt.return_value = response
+    usage = TokenUsage()
+
+    with (
+        patch("nmdc_ai_eval.llm_judge._create_suggestor_client", return_value=suggestor),
+        patch("nmdc_ai_eval.llm_judge._run_suggestor", return_value=suggestion),
+        pytest.raises(ValueError, match="unsupported critical flags"),
+    ):
+        evaluate_submission(
+            submission_id="submission-1",
+            submission={"metadata_submission": {}},
+            suggestor_provider="pnnl",
+            suggestor_model="test-model",
+            judge_model=judge_model,
+            judge_model_name="gpt-4o-mini",
+            rubric=RUBRIC,
+            token_usage=usage,
+        )
+
+    assert usage.as_dict()["judge"] == {"input_tokens": 20, "output_tokens": 5}
 
 
 @pytest.mark.parametrize(
@@ -907,10 +943,13 @@ def test_runner_creates_a_distinct_judge_model_for_each_submission(
     assert evaluate.call_args_list[1].kwargs["judge_model"] is second_judge
     assert evaluate.call_args_list[0].kwargs["suggestor_provider"] == "pnnl"
     assert evaluate.call_args_list[0].kwargs["suggestor_model"] is None
-    assert evaluate.call_args_list[0].kwargs["token_usage"] is evaluate.call_args_list[1].kwargs["token_usage"]
+    first_usage = evaluate.call_args_list[0].kwargs["token_usage"]
+    second_usage = evaluate.call_args_list[1].kwargs["token_usage"]
+    assert first_usage is not second_usage
     result_files = list((tmp_path / expected_version).glob("results-*.json"))
     assert len(result_files) == 1
     run_result = json.loads(result_files[0].read_text(encoding="utf-8"))
+    assert run_result["duration_ms"] >= 0
     assert run_result["token_usage"] == {
         "suggestor": {
             "input_tokens": 170,
@@ -921,7 +960,15 @@ def test_runner_creates_a_distinct_judge_model_for_each_submission(
             "output_tokens": 7,
         },
     }
-    assert all("token_usage" not in result for result in run_result["results"])
+    assert run_result["results"][0]["token_usage"] == {
+        "suggestor": {"input_tokens": 100, "output_tokens": 8},
+        "judge": {"input_tokens": 50, "output_tokens": 4},
+    }
+    assert run_result["results"][1]["token_usage"] == {
+        "suggestor": {"input_tokens": 70, "output_tokens": 5},
+        "judge": {"input_tokens": 60, "output_tokens": 3},
+    }
+    assert all(result["duration_ms"] >= 0 for result in run_result["results"])
 
 
 @pytest.mark.parametrize("failure_point", ["fetch", "evaluate"])
@@ -981,9 +1028,13 @@ def test_runner_records_submission_errors_and_continues(
     results = run_result["results"]
     assert [result["submission_id"] for result in results] == submission_ids
     assert results[0]["mean_score"] == 4
-    assert results[1] == {
-        "submission_id": "failed",
-        "status": "error",
-        "error": ("TimeoutError: API timed out" if failure_point == "fetch" else "ValueError: invalid judge response"),
+    assert results[1]["status"] == "error"
+    assert results[1]["error"] == (
+        "TimeoutError: API timed out" if failure_point == "fetch" else "ValueError: invalid judge response"
+    )
+    assert results[1]["token_usage"] == {
+        "suggestor": {"input_tokens": 0, "output_tokens": 0},
+        "judge": {"input_tokens": 0, "output_tokens": 0},
     }
     assert results[2]["mean_score"] == 4
+    assert all(result["duration_ms"] >= 0 for result in results)

@@ -7,6 +7,7 @@ import os
 import sys
 from datetime import datetime
 from pathlib import Path
+from time import perf_counter
 
 import llm
 from dotenv import load_dotenv
@@ -85,8 +86,11 @@ def main() -> None:
         f"(suggestor: {suggestor_provider}/{suggestor_model_label}; judge: {args.judge_model})"
     )
     results = []
-    token_usage = TokenUsage()
+    run_token_usage = TokenUsage()
+    run_started = perf_counter()
     for submission_id in submission_ids:
+        submission_started = perf_counter()
+        submission_usage = TokenUsage()
         try:
             submission = api.fetch_submission(submission_id)
             # Keep judge instances isolated: each submission gets a new model object
@@ -100,23 +104,25 @@ def main() -> None:
                 judge_model=judge_model,
                 judge_model_name=args.judge_model,
                 rubric=rubric,
-                token_usage=token_usage,
+                token_usage=submission_usage,
             )
+            result.setdefault("token_usage", submission_usage.as_dict())
+            print(f"  {submission_id}: mean judge score {result['mean_score']}/4")
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
-            results.append(
-                {
-                    "submission_id": submission_id,
-                    "status": "error",
-                    "error": error,
-                }
-            )
+            result = {
+                "submission_id": submission_id,
+                "status": "error",
+                "error": error,
+                "token_usage": submission_usage.as_dict(),
+            }
             print(f"  {submission_id}: ERROR: {error}", file=sys.stderr)
-            continue
 
+        result["duration_ms"] = round((perf_counter() - submission_started) * 1000)
+        run_token_usage.merge(submission_usage)
         results.append(result)
-        print(f"  {submission_id}: mean judge score {result['mean_score']}/4")
 
+    run_duration_ms = round((perf_counter() - run_started) * 1000)
     version_dir = args.output_dir / f"{args.version:02d}"
     version_dir.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
@@ -129,8 +135,9 @@ def main() -> None:
                 "suggestor_provider": suggestor_provider,
                 "suggestor_model": args.suggestor_model,
                 "judge_model": args.judge_model,
+                "duration_ms": run_duration_ms,
                 "rubric": rubric,
-                "token_usage": token_usage.as_dict(),
+                "token_usage": run_token_usage.as_dict(),
                 "results": results,
             },
             ensure_ascii=False,

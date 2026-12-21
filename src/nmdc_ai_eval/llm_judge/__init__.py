@@ -28,7 +28,7 @@ JUDGE_MAX_OUTPUT_TOKENS = 100_000
 
 
 class TokenUsage:
-    """Accumulate run-level input and output token totals by model role."""
+    """Accumulate input and output token totals by model role."""
 
     def __init__(self) -> None:
         self._totals: dict[str, dict[str, int | None]] = {
@@ -41,6 +41,11 @@ class TokenUsage:
             count = _token_count(value)
             current = self._totals[role][name]
             self._totals[role][name] = current + count if count is not None and current is not None else None
+
+    def merge(self, other: TokenUsage) -> None:
+        """Add another collector's totals, preserving unknown counts."""
+        for role, totals in other._totals.items():
+            self.record(role, totals["input_tokens"], totals["output_tokens"])
 
     def as_dict(self) -> dict[str, dict[str, int | None]]:
         return {role: totals.copy() for role, totals in self._totals.items()}
@@ -78,7 +83,11 @@ class _UsageTrackingCall:
         self._usage = usage
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        response = self._call(*args, **kwargs)
+        try:
+            response = self._call(*args, **kwargs)
+        except Exception:
+            self._usage.record("suggestor", None, None)
+            raise
         _record_provider_usage(response, self._usage)
         return response
 
@@ -328,9 +337,20 @@ def evaluate_submission(
     }
     if getattr(judge_model, "supports_schema", False) is True:
         prompt_kwargs["schema"] = JudgeOutput
-    response = judge_model.prompt(judge_input, **prompt_kwargs)
-    response_text = response.text()
-    judged = parse_judge_response(response_text, rubric, expected_suggestions=suggestions)
+    try:
+        response = judge_model.prompt(judge_input, **prompt_kwargs)
+    except Exception:
+        if token_usage is not None:
+            token_usage.record("judge", None, None)
+        raise
+
+    try:
+        response_text = response.text()
+    except Exception:
+        if token_usage is not None:
+            token_usage.record("judge", None, None)
+        raise
+
     if token_usage is not None:
         usage_reader = getattr(response, "usage", None)
         response_usage = usage_reader() if callable(usage_reader) else None
@@ -339,8 +359,9 @@ def evaluate_submission(
             getattr(response_usage, "input", None),
             getattr(response_usage, "output", None),
         )
+    judged = parse_judge_response(response_text, rubric, expected_suggestions=suggestions)
 
-    return {
+    result = {
         "submission_id": submission_id,
         "suggestor_provider": suggestor.access_provider,
         "suggestor_model": suggestor.model,
@@ -348,3 +369,6 @@ def evaluate_submission(
         "suggestor_response": suggestion_data,
         **judged,
     }
+    if token_usage is not None:
+        result["token_usage"] = token_usage.as_dict()
+    return result
