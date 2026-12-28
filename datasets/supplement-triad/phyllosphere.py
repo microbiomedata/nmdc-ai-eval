@@ -65,15 +65,19 @@ def submission_object_for(study: dict[str, Any]) -> dict[str, Any]:
     real submission, and exercises the award DOI routing the ticket asks about.
     """
     return {
-        "metadata_submission": {
-            "packageName": [INTERFACE],
-            "studyForm": {
-                "studyName": study["name"],
-                "description": study["description"],
-                "publicationDois": [{"value": PUBLICATION_DOI, "provider": None}],
-            },
-            "multiOmicsForm": {"awardDois": [{"value": AWARD_DOI, "provider": "jgi"}]},
-        }
+        "study_form": {
+            "studyName": study["name"],
+            "description": study["description"],
+            "publicationDois": [{"value": PUBLICATION_DOI, "provider": None}],
+        },
+    }
+
+
+def sample_set_object_for() -> dict[str, Any]:
+    """The companion sample-set object for the phyllosphere submission."""
+    return {
+        "sample_environment_form": {"packageName": [INTERFACE]},
+        "multi_omics_form": {"awardDois": [{"value": AWARD_DOI, "provider": "jgi"}]},
     }
 
 

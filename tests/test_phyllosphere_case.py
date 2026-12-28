@@ -22,7 +22,10 @@ def test_snapshot_loads_with_192_biosamples_of_the_study() -> None:
 def test_submission_object_parses_to_both_dois_and_the_interface() -> None:
     from nmdc_metadata_suggestor_ai_tool.utils.submission_parser import get_submission_fields
 
-    parsed = get_submission_fields(phyllosphere.submission_object_for(phyllosphere.load_study()))
+    parsed = get_submission_fields(
+        phyllosphere.submission_object_for(phyllosphere.load_study()),
+        phyllosphere.sample_set_object_for(),
+    )
     assert parsed["mixs_extensions"] == ["PlantAssociatedInterface"]
     assert [d["value"] for d in parsed["dois"]] == [
         phyllosphere.PUBLICATION_DOI,
