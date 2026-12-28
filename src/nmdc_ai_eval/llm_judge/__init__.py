@@ -198,19 +198,20 @@ def _create_suggestor_client(provider: str, model: str | None) -> LLMClient:
             os.environ.pop(key_name, None)
 
 
-def _submission_packages(submission: dict[str, Any]) -> list[str]:
-    """Return unique, non-empty package names from the normalized submission."""
-    metadata = submission.get("metadata_submission")
-    packages = metadata.get("packageName") if isinstance(metadata, dict) else None
+def _sample_set_packages(sample_set: dict[str, Any]) -> list[str]:
+    """Return unique, non-empty package names declared by one sample set."""
+    packages = sample_set.get("templates")
+    if not isinstance(packages, list):
+        sample_environment = sample_set.get("sample_environment_form")
+        packages = sample_environment.get("packageName") if isinstance(sample_environment, dict) else None
     if not isinstance(packages, list):
         return []
     return sorted({package for package in packages if isinstance(package, str) and package})
 
 
-def _submission_sample_records(submission: dict[str, Any], package: str | None) -> list[Any]:
-    """Return package sample records, filling missing IDs with stable row indexes."""
-    metadata = submission.get("metadata_submission")
-    sample_data = metadata.get("sampleData") if isinstance(metadata, dict) else None
+def _submission_sample_records(sample_set: dict[str, Any], package: str | None) -> list[Any]:
+    """Return sample-set records for a package, filling missing IDs with row indexes."""
+    sample_data = sample_set.get("sample_data")
     if not isinstance(sample_data, dict) or not package:
         return []
 
@@ -232,20 +233,25 @@ def _submission_sample_records(submission: dict[str, Any], package: str | None) 
 
 def _run_package_suggestor(
     submission: dict[str, Any],
+    sample_set: dict[str, Any],
     suggestor: LLMClient,
     package: str | None,
 ) -> Any:
-    """Run the suggestor for one package and add any environmental-triad fields."""
-    kwargs: dict[str, Any] = {"submission_object": submission, "llm_client": suggestor}
+    """Run the suggestor for one sample-set package, including env-triad fields."""
+    kwargs: dict[str, Any] = {
+        "submission_object": submission,
+        "sample_set_object": sample_set,
+        "llm_client": suggestor,
+    }
     if package:
         kwargs["interface_name"] = package
     suggestion = run_recommendation_pipeline(**kwargs)
 
-    records = _submission_sample_records(submission, package)
+    records = _submission_sample_records(sample_set, package)
     if records and package:
         triad = get_env_triad_recommendation(
             llm_client=suggestor,
-            samples=records,
+            sample_set_object=sample_set,
             submission_object=submission,
             interface_names=[package],
         )
@@ -267,11 +273,20 @@ def _run_suggestor(
             endpoint, method = "responses", "parse"
         suggestor.client = _UsageTrackingProxy(original_client, usage, endpoint, method)
     try:
-        packages: list[str | None] = []
-        packages.extend(_submission_packages(submission))
-        if not packages:
-            packages.append(None)
-        suggestions = [_run_package_suggestor(submission, suggestor, package) for package in packages]
+        sample_sets = submission.get("sample_sets")
+        if not isinstance(sample_sets, list) or not sample_sets:
+            sample_sets = [{}]
+
+        suggestions: list[Any] = []
+        for sample_set in sample_sets:
+            if not isinstance(sample_set, dict):
+                raise ValueError("Submission sample_sets must contain only objects.")
+            packages: list[str | None] = list(_sample_set_packages(sample_set))
+            if not packages:
+                packages.append(None)
+            suggestions.extend(
+                _run_package_suggestor(submission, sample_set, suggestor, package) for package in packages
+            )
 
         primary = suggestions[0]
         for additional in suggestions[1:]:

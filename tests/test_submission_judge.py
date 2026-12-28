@@ -29,21 +29,18 @@ from nmdc_ai_eval.llm_judge.output_model import JudgeOutput
 
 
 def test_submission_sample_records_match_data_suffix_and_assign_row_ids() -> None:
-    submission = {
-        "metadata_submission": {
-            "packageName": ["soil"],
-            "sampleData": {
-                "data": {
-                    "soil_data": [
-                        {"samp_name": "sample-a", "depth": "0-10 cm"},
-                        {"id": "sample-b", "samp_name": "sample-b"},
-                    ]
-                }
-            },
+    sample_set = {
+        "sample_data": {
+            "data": {
+                "soil_data": [
+                    {"samp_name": "sample-a", "depth": "0-10 cm"},
+                    {"id": "sample-b", "samp_name": "sample-b"},
+                ]
+            }
         }
     }
 
-    assert _submission_sample_records(submission, "soil") == [
+    assert _submission_sample_records(sample_set, "soil") == [
         {"id": "0", "samp_name": "sample-a", "depth": "0-10 cm"},
         {"id": "sample-b", "samp_name": "sample-b"},
     ]
@@ -147,16 +144,7 @@ def test_fetch_submission_exchanges_refresh_token_then_uses_access_token() -> No
         api = SubmissionApiClient("https://data.example.org/", "refresh-token")
         submission = api.fetch_submission("nmdc:sub-1")
 
-    assert submission == {
-        "id": "nmdc:sub-1",
-        "study_form": {},
-        "sample_sets": [],
-        "metadata_submission": {
-            "studyForm": {},
-            "multiOmicsForm": {},
-            "packageName": [],
-        },
-    }
+    assert submission == {"id": "nmdc:sub-1", "study_form": {}, "sample_sets": []}
     refresh_request, fetch_request = mocked_request.call_args_list
     assert refresh_request.args == ("POST", "https://data.example.org/auth/refresh")
     assert refresh_request.kwargs["json"] == {"refresh_token": "refresh-token"}
@@ -169,20 +157,24 @@ def test_fetch_submission_exchanges_refresh_token_then_uses_access_token() -> No
     assert mocked_request.call_count == 2
 
 
-def test_fetch_submission_normalizes_direct_api_shape_for_suggestor() -> None:
+def test_fetch_submission_expands_direct_api_sample_set_objects() -> None:
     direct_submission = {
         "id": "submission-1",
         "study_form": {"studyName": "Test study", "description": "Soil samples"},
-        "sample_sets": [
-            {"templates": ["soil", "water"]},
-            {"templates": ["soil"]},
-        ],
+        "sample_sets": [{"id": "set-1", "templates": ["soil", "water"]}],
+    }
+    sample_set = {
+        "id": "set-1",
+        "templates": ["soil", "water"],
+        "sample_environment_form": {"packageName": ["soil", "water"]},
+        "sample_data": {"data": {}},
     }
     with patch(
         "nmdc_ai_eval.llm_judge.submission_api.requests.request",
         side_effect=[
             _response({"access_token": "access-token"}),
             _response(direct_submission),
+            _response(sample_set),
         ],
     ):
         submission = SubmissionApiClient(
@@ -191,14 +183,11 @@ def test_fetch_submission_normalizes_direct_api_shape_for_suggestor() -> None:
         ).fetch_submission("submission-1")
 
     assert submission["id"] == "submission-1"
-    assert submission["metadata_submission"] == {
-        "studyForm": {"studyName": "Test study", "description": "Soil samples"},
-        "multiOmicsForm": {},
-        "packageName": ["soil", "water"],
-    }
+    assert submission["study_form"] == direct_submission["study_form"]
+    assert submission["sample_sets"] == [sample_set]
 
 
-def test_fetch_submission_collects_sample_set_data() -> None:
+def test_fetch_submission_returns_sample_set_detail() -> None:
     direct_submission = {
         "study_form": {"studyName": "Test study"},
         "sample_sets": [{"id": "set/1", "templates": ["soil"]}],
@@ -217,9 +206,7 @@ def test_fetch_submission_collects_sample_set_data() -> None:
             "refresh-token",
         ).fetch_submission("submission-1")
 
-    assert submission["metadata_submission"]["sampleData"] == {
-        "soil_data": [{"samp_name": "sample-a"}],
-    }
+    assert submission["sample_sets"] == [sample_set]
     sample_set_request = mocked_request.call_args_list[2]
     assert sample_set_request.args == (
         "GET",
@@ -733,7 +720,13 @@ def test_evaluate_submission_runs_production_pipeline_and_judge(supports_schema:
         client=provider_client,
     )
     client_type = MagicMock(return_value=suggestor_client)
-    submission = {"metadata_submission": {"studyForm": {"studyName": "Test"}}}
+    sample_set = {
+        "id": "set-1",
+        "templates": ["soil"],
+        "sample_environment_form": {"packageName": ["soil"]},
+        "sample_data": {"data": {}},
+    }
+    submission = {"study_form": {"studyName": "Test"}, "sample_sets": [sample_set]}
     token_usage = TokenUsage()
 
     def run_pipeline(**kwargs: Any) -> Any:
@@ -759,7 +752,12 @@ def test_evaluate_submission_runs_production_pipeline_and_judge(supports_schema:
         )
 
     client_type.assert_called_once_with(access_provider="pnnl", model="test-model")
-    pipeline.assert_called_once_with(submission_object=submission, llm_client=suggestor_client)
+    pipeline.assert_called_once_with(
+        submission_object=submission,
+        sample_set_object=sample_set,
+        llm_client=suggestor_client,
+        interface_name="soil",
+    )
     judge_model.prompt.assert_called_once()
     judge_input = json.loads(judge_model.prompt.call_args_list[0].args[0])
     assert judge_input == {
@@ -823,7 +821,7 @@ def test_evaluate_submission_keeps_judge_usage_when_output_validation_fails() ->
     ):
         evaluate_submission(
             submission_id="submission-1",
-            submission={"metadata_submission": {}},
+            submission={"study_form": {}},
             suggestor_provider="pnnl",
             suggestor_model="test-model",
             judge_model=judge_model,
@@ -869,7 +867,7 @@ def test_suggestor_usage_is_captured_separately_from_suggestor_output(
     with patch("nmdc_ai_eval.llm_judge.run_recommendation_pipeline", side_effect=run_pipeline):
         usage = TokenUsage()
         output = _run_suggestor(
-            {"metadata_submission": {"packageName": []}},
+            {"study_form": {}, "sample_sets": []},
             suggestor,
             usage,
         )
@@ -919,8 +917,8 @@ def test_runner_creates_a_distinct_judge_model_for_each_submission(
     second_judge = object()
     api = MagicMock()
     api.fetch_submission.side_effect = [
-        {"metadata_submission": {"id": "first"}},
-        {"metadata_submission": {"id": "second"}},
+        {"id": "first", "study_form": {}, "sample_sets": []},
+        {"id": "second", "study_form": {}, "sample_sets": []},
     ]
 
     def evaluate_with_usage(**kwargs: Any) -> dict[str, Any]:
@@ -1010,7 +1008,7 @@ def test_runner_records_submission_errors_and_continues(
     def fetch_submission(submission_id: str) -> dict[str, Any]:
         if failure_point == "fetch" and submission_id == "failed":
             raise TimeoutError("API timed out")
-        return {"metadata_submission": {"id": submission_id}}
+        return {"id": submission_id, "study_form": {}, "sample_sets": []}
 
     def evaluate(**kwargs: Any) -> dict[str, Any]:
         submission_id = kwargs["submission_id"]

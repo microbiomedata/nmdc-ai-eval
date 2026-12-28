@@ -123,7 +123,7 @@ class SubmissionApiClient:
         return self.refresh_access_token()
 
     def fetch_submission(self, submission_id: str) -> dict[str, Any]:
-        """Fetch a direct-shape API response and normalize it for the suggestor."""
+        """Fetch a submission and expand its sample-set summaries for the suggestor."""
         access_token = self._get_access_token()
         url = f"{self.base_url}/api/metadata_submission/{quote(submission_id, safe='')}"
         submission = self._request_json(
@@ -134,77 +134,32 @@ class SubmissionApiClient:
         study_form = submission.get("study_form")
         if not isinstance(study_form, dict):
             self._raise_invalid_submission(submission)
-        return self._normalize_submission(submission, study_form)
-
-    def _normalize_submission(
-        self,
-        submission: dict[str, Any],
-        study_form: dict[str, Any],
-    ) -> dict[str, Any]:
-        """Wrap direct study/sample-set fields in the suggestor's expected shape."""
-        package_names, sample_data = self._fetch_sample_sets(submission.get("sample_sets"))
-        multiomics_form = submission.get("multi_omics_form")
-        normalized: dict[str, Any] = {
-            "studyForm": study_form,
-            "multiOmicsForm": multiomics_form if isinstance(multiomics_form, dict) else {},
-            "packageName": sorted(package_names),
-        }
-        if sample_data:
-            normalized["sampleData"] = sample_data
-        submission["metadata_submission"] = normalized
-
-        if self.debug:
-            print(
-                "[debug] Normalized the direct submission response "
-                "('study_form') to the suggestor's expected "
-                "'metadata_submission' wrapper.",
-                file=sys.stderr,
-            )
+        submission["sample_sets"] = self._fetch_sample_set_objects(submission.get("sample_sets"))
         return submission
 
-    def _fetch_sample_sets(
+    def _fetch_sample_set_objects(
         self,
         sample_sets: Any,
-    ) -> tuple[set[str], dict[str, list[Any]]]:
-        """Collect package names and merge sample records from sample-set details."""
-        package_names: set[str] = set()
-        sample_data: dict[str, list[Any]] = {}
+    ) -> list[dict[str, Any]]:
+        """Fetch full sample-set objects referenced by the submission response."""
         if not isinstance(sample_sets, list):
-            return package_names, sample_data
+            return []
 
-        for sample_set in sample_sets:
+        sample_set_objects = []
+        for index, sample_set in enumerate(sample_sets):
             if not isinstance(sample_set, dict):
-                continue
-            templates = sample_set.get("templates")
-            if not isinstance(templates, list):
-                templates = []
-            package_names.update(template for template in templates if isinstance(template, str))
+                raise ValueError(f"Submission sample_sets entry {index} is not an object.")
             sample_set_id = sample_set.get("id")
             if not isinstance(sample_set_id, str):
-                continue
+                raise ValueError(f"Submission sample_sets entry {index} has no string id.")
 
-            detail = self._request_json(
+            sample_set_object = self._request_json(
                 "GET",
                 f"{self.base_url}/api/metadata_submission/sample_set/{quote(sample_set_id, safe='')}",
                 headers={"Authorization": "******"},
             )
-            self._merge_sample_data(sample_data, detail.get("sample_data"))
-        return package_names, sample_data
-
-    @staticmethod
-    def _merge_sample_data(
-        sample_data: dict[str, list[Any]],
-        sample_data_response: Any,
-    ) -> None:
-        """Append well-formed package records from one sample-set response."""
-        if not isinstance(sample_data_response, dict):
-            return
-        data = sample_data_response.get("data")
-        if not isinstance(data, dict):
-            return
-        for package, records in data.items():
-            if isinstance(package, str) and isinstance(records, list):
-                sample_data.setdefault(package, []).extend(records)
+            sample_set_objects.append(sample_set_object)
+        return sample_set_objects
 
     def _raise_invalid_submission(self, submission: dict[str, Any]) -> NoReturn:
         """Raise an error when the API response has no dictionary-valued study form."""
