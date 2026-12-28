@@ -22,11 +22,12 @@ from nmdc_metadata_suggestor_ai_tool.schema_context import SchemaContextBuilder
 
 
 def test_pipeline_signature() -> None:
-    """Pipeline takes a submission_object dict and returns LLMOutput."""
+    """Pipeline takes submission_object, sample_set_object, llm_client and returns LLMOutput."""
     sig = inspect.signature(run_recommendation_pipeline)
     params = list(sig.parameters.keys())
     assert params[0] == "submission_object"
-    assert params[1] == "llm_client"
+    assert params[1] == "sample_set_object"
+    assert params[2] == "llm_client"
     assert sig.return_annotation is LLMOutput
 
 
@@ -107,15 +108,17 @@ def test_llm_client_rejects_unknown_provider() -> None:
 
 
 MINIMAL_SUBMISSION_OBJECT: dict = {
-    "metadata_submission": {
-        "studyForm": {
-            "studyName": "Test study",
-            "description": "A test submission for eval",
-            "notes": "No real data",
-        },
-        "templates": ["soil_data"],
-        "packageName": "soil_data",
-    }
+    "study_form": {
+        "studyName": "Test study",
+        "description": "A test submission for eval",
+        "notes": "No real data",
+    },
+}
+
+MINIMAL_SAMPLE_SET_OBJECT: dict = {
+    "sample_environment_form": {
+        "packageName": ["soil"],
+    },
 }
 
 
@@ -127,8 +130,12 @@ def test_minimal_submission_object_shape() -> None:
     """
     from nmdc_metadata_suggestor_ai_tool.recommendation_pipeline import get_submission_fields
 
-    parsed = get_submission_fields(submission_object=MINIMAL_SUBMISSION_OBJECT)
+    parsed = get_submission_fields(
+        submission_object=MINIMAL_SUBMISSION_OBJECT,
+        sample_set_object=MINIMAL_SAMPLE_SET_OBJECT,
+    )
     assert "study_name" in parsed
     assert parsed["study_name"] == "Test study"
     assert "description" in parsed
     assert parsed["description"] == "A test submission for eval"
+    assert parsed["mixs_extensions"] == ["SoilInterface"]
