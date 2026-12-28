@@ -14,4 +14,4 @@ Only the latest release is supported with security updates.
 
 ## Security Updates
 
-GitHub Actions dependencies are updated via Dependabot and Python dependencies are updated through a scheduled uv lock upgrade workflow.
+GitHub Actions and Python (uv) dependencies are updated via Dependabot.
