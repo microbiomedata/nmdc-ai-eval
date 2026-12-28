@@ -93,3 +93,15 @@ def test_an_unreadable_keys_file_is_not_overwritten(tmp_path) -> None:
     with pytest.raises(SystemExit):
         setup.store_key(keys, "c-secret")
     assert keys.read_text() == "{not json"
+
+
+def test_read_cborg_key_prefers_cborg_key_with_cborg_api_key_fallback(monkeypatch) -> None:
+    monkeypatch.delenv("CBORG_KEY", raising=False)
+    monkeypatch.delenv("CBORG_API_KEY", raising=False)
+    assert setup.read_cborg_key() is None
+
+    monkeypatch.setenv("CBORG_API_KEY", "legacy-key")
+    assert setup.read_cborg_key() == "legacy-key"
+
+    monkeypatch.setenv("CBORG_KEY", "primary-key")
+    assert setup.read_cborg_key() == "primary-key"

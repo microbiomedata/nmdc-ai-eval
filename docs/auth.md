@@ -39,7 +39,7 @@ Suite runs will automatically skip configured models that lack their required `l
 | **OpenAI direct** | Anyone | Dev, eval | `OPENAI_API_KEY` (or llm key store) | Tested |
 | **Anthropic direct** | Anyone | Dev, eval | `ANTHROPIC_API_KEY` (or llm key store) | Tested |
 | **Gemini direct (AI Studio)** | Anyone | Dev, eval | `GEMINI_API_KEY` (or llm key store) | Tested |
-| **CBORG** (LBNL) | LBL staff | Dev, eval | `CBORG_API_KEY` + `CBORG_BASE_URL` | Tested |
+| **CBORG** (LBNL) | LBL staff | Dev, eval | `CBORG_KEY` + `CBORG_BASE_URL` | Tested |
 | **Vertex AI** (`nmdc-llm` GCP) | Team (shared SA) | Production suggestor + eval | Service account JSON + project ID | Tested |
 | **PNNL AI Incubator** | PNNL staff | Dev, eval | `AI_INCUBATOR_KEY` + `AI_INCUBATOR_BASE_URL` | Tested |
 
@@ -90,9 +90,11 @@ CBORG is LBL's internal OpenAI-compatible proxy. One endpoint, many model famili
 ### Basic setup
 
 ```bash
-CBORG_API_KEY=<your key>
+CBORG_KEY=<your key>
 CBORG_BASE_URL=https://api.cborg.lbl.gov
 ```
+
+(`CBORG_API_KEY` is still accepted as a fallback for existing `.env` files.)
 
 Note: no `/v1` suffix — the OpenAI SDK appends the path automatically.
 
@@ -102,7 +104,7 @@ Note: no `/v1` suffix — the OpenAI SDK appends the path automatically.
 
 Suite runs resolve model names through the `llm` library, which does not read `.env`. CBORG models reach it through `llm`'s `extra-openai-models.yaml` feature: aliases such as `cborg/gpt-4o-mini` that point at CBORG's OpenAI-compatible endpoint and use a key stored in `llm`'s key store under the name `cborg`.
 
-**One-step setup**, after `CBORG_API_KEY` is in `.env`:
+**One-step setup**, after `CBORG_KEY` is in `.env`:
 
 ```bash
 just setup-cborg
@@ -112,7 +114,7 @@ just verify-auth
 `just setup-cborg` does two things, and is safe to rerun:
 
 1. Merges the aliases in [`config/cborg-models.yaml`](../config/cborg-models.yaml) into `extra-openai-models.yaml` in `llm`'s directory. Entries already there for other model IDs are left alone.
-2. Stores `CBORG_API_KEY` in `llm`'s key store as `cborg`, without printing it. Rerun it after rotating the key in `.env`.
+2. Stores `CBORG_KEY` in `llm`'s key store as `cborg`, without printing it. Rerun it after rotating the key in `.env`.
 
 `llm`'s directory is the one holding the `keys.json` that `uv run llm keys path` prints: `~/Library/Application Support/io.datasette.llm/` on macOS, `~/.config/io.datasette.llm/` on Linux, or `$LLM_USER_PATH` if set.
 
@@ -128,7 +130,7 @@ To add a model, add an entry to `config/cborg-models.yaml` following the same pa
 
 ### One key, two stores
 
-`CBORG_API_KEY` in `.env` is the only place you set the key. `verify-auth` and `probe-tiers` read it from there, because they call the `openai` SDK directly, and `just setup-cborg` copies it into `llm`'s key store for suite runs. The rest of [issue 71](https://github.com/microbiomedata/nmdc-ai-eval/issues/71) (one store instead of two) is still open.
+`CBORG_KEY` in `.env` is the only place you set the key. `verify-auth` and `probe-tiers` read it from there, because they call the `openai` SDK directly, and `just setup-cborg` copies it into `llm`'s key store for suite runs. The rest of [issue 71](https://github.com/microbiomedata/nmdc-ai-eval/issues/71) (one store instead of two) is still open.
 
 ### Adding more models from any other OpenAI-compatible endpoint
 
