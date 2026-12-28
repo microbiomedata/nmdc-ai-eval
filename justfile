@@ -26,7 +26,7 @@ coverage:
 
 # Audit installed deps for known vulnerabilities (advisory; also runs weekly in CI)
 audit:
-    uv run pip-audit --ignore-vuln CVE-2025-69872 --ignore-vuln CVE-2026-4539
+    uv run pip-audit
 
 # Verify API auth works for all providers (1 cheap call each)
 verify-auth:
