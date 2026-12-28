@@ -13,3 +13,17 @@ updates:
           - minor
           - patch
     open-pull-requests-limit: 5
+
+  - package-ecosystem: uv
+    directory: "/"
+    schedule:
+      interval: weekly
+    # One grouped PR per week for minor/patch bumps, which auto-merge via
+    # .github/workflows/dependabot-automerge.yml when CI passes; majors
+    # stay in their own PR for human review.
+    groups:
+      python-minor:
+        update-types:
+          - minor
+          - patch
+    open-pull-requests-limit: 5
