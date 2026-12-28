@@ -13,7 +13,7 @@ All **read** from `main` at 9c77e3c (after https://github.com/microbiomedata/nmd
 - The parts with real logic: the suite YAML schema, a DuckDB result cache (the dataset READMEs already warn that it can serve stale results), and the judge call.
 - When the judge's reply can't be parsed, llm-matrix raises and the row is lost (`run_suite.py:405-416`, which counts and logs it).
 - For env-triad suites the judge is still called, then its score is replaced by the direct per-field comparison (`run_suite.py:422-426`), so that call is spent without being used.
-- In `uv.lock`, `diskcache` 5.6.3, `duckdb` 1.5.5 and `typer` 0.12.5 are required only by llm-matrix. `diskcache` is the subject of https://github.com/microbiomedata/nmdc-ai-eval/issues/27.
+- In `uv.lock`, `diskcache` 5.6.3, `duckdb` 1.5.5 and `typer` 0.12.5 are required only by llm-matrix.
 
 ## Experiments
 
