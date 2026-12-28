@@ -12,7 +12,7 @@ Channels:
   API via the ``llm`` library. Uses the llm key store or env vars.
   This is the normal eval path; works today with personal keys.
 - ``--channel=cborg``: all models route through CBORG's OpenAI-
-  compatible proxy. Requires ``CBORG_API_KEY`` + ``CBORG_BASE_URL``.
+  compatible proxy. Requires ``CBORG_KEY`` (or ``CBORG_API_KEY``) + ``CBORG_BASE_URL``.
   Model names are passed as-is; run ``--list-cborg-models`` first
   to see what CBORG actually accepts (the llm-plugin-style names like
   ``anthropic/claude-sonnet-4-6`` are rejected).
@@ -134,14 +134,14 @@ def probe_via_llm(model: str, pricing: dict[str, list[float]]) -> Result:
 def probe_via_cborg(model: str, pricing: dict[str, list[float]]) -> Result:
     from openai import OpenAI
 
-    api_key = os.environ.get("CBORG_API_KEY")
+    api_key = os.environ.get("CBORG_KEY") or os.environ.get("CBORG_API_KEY")
     base_url = os.environ.get("CBORG_BASE_URL")
     if not api_key or not base_url:
         return Result(
             model=model,
             provider=_provider(model),
             status="fail",
-            error="CBORG_API_KEY or CBORG_BASE_URL not set in .env",
+            error="CBORG_KEY or CBORG_BASE_URL not set in .env",
         )
     client = OpenAI(api_key=api_key, base_url=base_url)
     start = time.time()
@@ -281,10 +281,10 @@ def list_cborg_models() -> int:
     """Print CBORG's allowlist (GET {CBORG_BASE_URL}/v1/models)."""
     from openai import OpenAI
 
-    api_key = os.environ.get("CBORG_API_KEY")
+    api_key = os.environ.get("CBORG_KEY") or os.environ.get("CBORG_API_KEY")
     base_url = os.environ.get("CBORG_BASE_URL")
     if not api_key or not base_url:
-        print("CBORG_API_KEY or CBORG_BASE_URL not set in .env", file=sys.stderr)
+        print("CBORG_KEY or CBORG_BASE_URL not set in .env", file=sys.stderr)
         return 2
     client = OpenAI(api_key=api_key, base_url=base_url)
     models = sorted(m.id for m in client.models.list().data)

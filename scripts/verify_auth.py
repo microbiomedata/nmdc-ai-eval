@@ -88,7 +88,7 @@ def test_llm_providers() -> list[str]:
 def test_cborg_credentials() -> list[str]:
     """Test CBORG (LBNL) credentials from .env. Returns list of failures."""
     failures: list[str] = []
-    key = os.environ.get("CBORG_API_KEY")
+    key = os.environ.get("CBORG_KEY") or os.environ.get("CBORG_API_KEY")
     url = os.environ.get("CBORG_BASE_URL")
 
     if not key or not url:
@@ -120,8 +120,8 @@ def test_cborg_llm_route() -> list[str]:
     # An llm alias, which can differ from the CBORG server name in CBORG_TEST_MODEL
     # (cborg/llama-4-scout is meta/llama-4-scout on the server).
     name = os.environ.get("CBORG_TEST_ALIAS", "cborg/gpt-4o-mini")
-    # With CBORG_API_KEY set, a missing setup is a failure: suite runs would not find cborg/* names.
-    status = "FAIL" if os.environ.get("CBORG_API_KEY") else "SKIP"
+    # With CBORG_KEY (or CBORG_API_KEY) set, a missing setup is a failure: suite runs would not find cborg/* names.
+    status = "FAIL" if (os.environ.get("CBORG_KEY") or os.environ.get("CBORG_API_KEY")) else "SKIP"
     problem = None
     try:
         model = llm.get_model(name)

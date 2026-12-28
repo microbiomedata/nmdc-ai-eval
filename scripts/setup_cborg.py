@@ -4,9 +4,9 @@
 1. Merge config/cborg-models.yaml into extra-openai-models.yaml in llm's user directory.
    Entries with other model_ids are left alone; a cborg entry with the same model_id is
    replaced only when it differs. The file is not rewritten when nothing changes.
-2. Store CBORG_API_KEY (from .env or the environment) in the llm key store as `cborg`,
-   the key name the aliases use. The key is never printed. With no CBORG_API_KEY set, an
-   existing `cborg` key is kept.
+2. Store CBORG_KEY (from .env or the environment, falling back to CBORG_API_KEY)
+   in the llm key store as `cborg`, the key name the aliases use. The key is never
+   printed. With no key set, an existing `cborg` key is kept.
 """
 
 from __future__ import annotations
@@ -51,6 +51,11 @@ def merge_aliases(source: Path, target: Path) -> str:
     return f"{target}: added {added}, updated {updated} cborg aliases, kept {kept} other entries"
 
 
+def read_cborg_key() -> str | None:
+    """Return CBORG_KEY from the environment, falling back to CBORG_API_KEY."""
+    return os.environ.get("CBORG_KEY") or os.environ.get("CBORG_API_KEY")
+
+
 def store_key(keys_path: Path, value: str | None) -> str:
     """Put value in keys.json under KEY_NAME, the way `llm keys set` does; return what happened."""
     current: dict[str, str] = {}
@@ -61,19 +66,17 @@ def store_key(keys_path: Path, value: str | None) -> str:
             raise SystemExit(f"{keys_path} is not valid JSON; fix it before storing a key") from exc
     if not value:
         if current.get(KEY_NAME):
-            return f"CBORG_API_KEY not set; kept the existing `{KEY_NAME}` key in the llm key store"
-        raise SystemExit(
-            "CBORG_API_KEY is not set in .env or the environment, and the llm key store has no `cborg` key"
-        )
+            return f"CBORG_KEY not set; kept the existing `{KEY_NAME}` key in the llm key store"
+        raise SystemExit("CBORG_KEY is not set in .env or the environment, and the llm key store has no `cborg` key")
     if current.get(KEY_NAME) == value:
-        return f"llm key store `{KEY_NAME}` already matches CBORG_API_KEY"
+        return f"llm key store `{KEY_NAME}` already matches CBORG_KEY"
     if not keys_path.exists():
         current = {"// Note": "This file stores secret API credentials. Do not share!"}
         keys_path.write_text(json.dumps(current))
         keys_path.chmod(0o600)
     current[KEY_NAME] = value
     keys_path.write_text(json.dumps(current, indent=2) + "\n")
-    return f"stored CBORG_API_KEY in the llm key store as `{KEY_NAME}`"
+    return f"stored CBORG_KEY in the llm key store as `{KEY_NAME}`"
 
 
 def main() -> int:
@@ -83,7 +86,7 @@ def main() -> int:
     load_dotenv()
     user_dir = llm.user_dir()  # type: ignore[no-untyped-call]
     print(merge_aliases(ALIASES, user_dir / "extra-openai-models.yaml"))
-    print(store_key(user_dir / "keys.json", os.environ.get("CBORG_API_KEY")))
+    print(store_key(user_dir / "keys.json", read_cborg_key()))
     print("Check with: just verify-auth")
     return 0
 

@@ -33,7 +33,7 @@ verify-auth:
     uv run python scripts/verify_auth.py
 
 # Make cborg/* model names work in suite runs: merge config/cborg-models.yaml into llm's
-# extra-openai-models.yaml and store CBORG_API_KEY from .env as llm's `cborg` key. Safe to rerun.
+# extra-openai-models.yaml and store CBORG_KEY from .env as llm's `cborg` key. Safe to rerun.
 setup-cborg:
     uv run python scripts/setup_cborg.py
 
