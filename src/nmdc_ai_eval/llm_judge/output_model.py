@@ -2,12 +2,12 @@
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
+from pydantic import Field, ValidationInfo, model_validator
+
+from nmdc_ai_eval.base_model import StrictModel
 
 
-class Scores(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class Scores(StrictModel):
     accuracy: int = Field(..., ge=1, le=4, strict=True)
     factuality: int = Field(..., ge=1, le=4, strict=True)
     relevancy: int = Field(..., ge=1, le=4, strict=True)
@@ -15,9 +15,7 @@ class Scores(BaseModel):
     coherence: int = Field(..., ge=1, le=4, strict=True)
 
 
-class Suggestion(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class Suggestion(StrictModel):
     index: int = Field(..., ge=0, strict=True)
     sample_id: Optional[str] = None
     field_name: str = Field(..., min_length=1)
@@ -38,17 +36,13 @@ class Suggestion(BaseModel):
         return self
 
 
-class MissedSupportedSlot(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class MissedSupportedSlot(StrictModel):
     field_name: str = Field(..., min_length=1)
     sample_id: Optional[str] = None
     evidence: str = Field(..., description="Quote + source")
 
 
-class JudgeOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class JudgeOutput(StrictModel):
     suggestions: list[Suggestion]
     missed_supported_slots: list[MissedSupportedSlot] = Field(default_factory=list)
     input_data_issues: list[str] = Field(

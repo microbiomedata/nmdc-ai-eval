@@ -599,6 +599,14 @@ def test_parse_judge_response_rejects_unknown_critical_flags() -> None:
         parse_judge_response(json.dumps(_judge_payload(suggestion)), RUBRIC)
 
 
+def test_parse_judge_response_rejects_extra_fields() -> None:
+    payload = _judge_payload()
+    payload["unexpected"] = True
+
+    with pytest.raises(ValueError, match="Extra inputs are not permitted"):
+        parse_judge_response(json.dumps(payload), RUBRIC)
+
+
 def test_parse_judge_response_rejects_out_of_range_scores() -> None:
     suggestion = _judge_suggestion()
     suggestion["scores"]["accuracy"] = 5
