@@ -4,11 +4,9 @@ from pathlib import Path
 from typing import Any, TextIO
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
-
-class StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+from nmdc_ai_eval.base_model import StrictModel
 
 
 class Template(StrictModel):
